@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 
 import apiClient, { ApiRequestError, setAuthToken } from '../api/client';
 import { me as fetchMe, type PublicUser } from '../api/auth';
+import { unregisterPush } from '../notifications';
 import { readJson, writeJson } from '../offline/storage';
 import { startSyncService } from '../syncService';
 import { clearStoredToken, getStoredToken, setStoredToken } from './tokenStorage';
@@ -103,6 +104,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    // While the session's token is still set, so the server accepts it.
+    await unregisterPush();
     await clearStoredToken();
     setAuthToken(null);
     setUser(null);

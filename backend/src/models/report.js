@@ -23,9 +23,10 @@ import pool from '../config/db.js';
 //     Summing either column therefore already has discounts applied.
 //   * Every amount is the value snapshotted at order time, so a later price
 //     or discount change can never move a historical figure (§16).
-//   * Every report is for ONE user's orders. Each account is its own
-//     isolated workspace, so `ownerId` is the first thing every filter
-//     applies and no figure here ever mixes two users' sales.
+//   * Every report is for ONE workspace's orders, so `ownerId` is the
+//     first thing every filter applies and no figure here ever mixes two
+//     businesses' sales. `bookerId` narrows it further to one booker's
+//     orders - what a team member sees of their own work.
 
 // A sale's date is when the order was SUBMITTED, not when its draft was
 // first created — an order drafted in January and submitted in February is
@@ -33,14 +34,21 @@ import pool from '../config/db.js';
 // issued against, so a report and an order number never disagree about
 // which day a sale belongs to.
 const SALE_DATE = 'o.submitted_at';
-const VALID_SALE = "o.status = 'submitted'";
+// Exported for customer balances (models/ledger.js): what a shop owes for
+// is exactly what counts as a sale, never a second definition.
+export const VALID_SALE = "o.status = 'submitted'";
 
 // Builds the WHERE clause shared by every report below. `dateFrom`/`dateTo`
 // are inclusive calendar dates, compared in the database's own timezone —
 // the same reference the daily order-number sequence resets on.
-function buildFilter({ ownerId, dateFrom, dateTo }) {
+function buildFilter({ ownerId, bookerId, dateFrom, dateTo }) {
   const params = [ownerId];
-  const conditions = ['o.booker_id = $1', VALID_SALE];
+  const conditions = ['o.owner_id = $1', VALID_SALE];
+
+  if (bookerId) {
+    params.push(bookerId);
+    conditions.push(`o.booker_id = $${params.length}`);
+  }
 
   if (dateFrom) {
     params.push(dateFrom);
@@ -61,8 +69,8 @@ function toMoney(value) {
 // Overall totals for the selected period — the "Date-range Sales" report
 // (§18), and the same number Targets compares a monthly target against and
 // the Dashboard shows as today's/this month's sales.
-export async function getSalesSummary({ ownerId, dateFrom, dateTo }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getSalesSummary({ ownerId, bookerId, dateFrom, dateTo }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const { rows } = await pool.query(
     `SELECT
@@ -220,8 +228,8 @@ async function runGrouped({ select, from, groupBy, orderBy, where, params, page,
 }
 
 // Daily Sales (§18): date, number of valid orders, sales amount.
-export async function getDailySales({ ownerId, dateFrom, dateTo, page, limit }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getDailySales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const { rows, total } = await runGrouped({
     select: `${SALE_DATE}::date::text AS period,
@@ -243,8 +251,8 @@ export async function getDailySales({ ownerId, dateFrom, dateTo, page, limit }) 
 }
 
 // Monthly Sales (§18): month, number of valid orders, sales amount.
-export async function getMonthlySales({ ownerId, dateFrom, dateTo, page, limit }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getMonthlySales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const { rows, total } = await runGrouped({
     select: `to_char(date_trunc('month', ${SALE_DATE}), 'YYYY-MM') AS period,
@@ -274,8 +282,8 @@ export async function getMonthlySales({ ownerId, dateFrom, dateTo, page, limit }
 }
 
 // Customer-wise Sales (§18): customer, orders, sales.
-export async function getCustomerSales({ ownerId, dateFrom, dateTo, page, limit }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getCustomerSales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const { rows, total } = await runGrouped({
     select: `c.id AS customer_id, c.name AS customer_name, c.code AS customer_code,
@@ -313,8 +321,8 @@ export async function getCustomerSales({ ownerId, dateFrom, dateTo, page, limit 
 // Grouped by product id and labelled with the product's CURRENT name and
 // code, so a renamed product stays one row instead of splitting into one
 // per historical name. The money is still every line's own snapshot.
-export async function getProductSales({ ownerId, dateFrom, dateTo, page, limit }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getProductSales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const { rows, total } = await runGrouped({
     select: `p.id AS product_id, p.name AS product_name, p.code AS product_code,
@@ -358,8 +366,8 @@ export async function getProductSales({ ownerId, dateFrom, dateTo, page, limit }
 // Manufacturer names are typed by hand, so they are grouped
 // case-insensitively and blanks are treated as missing; the row is
 // labelled with the most common spelling.
-export async function getCompanySales({ ownerId, dateFrom, dateTo, page, limit }) {
-  const { where, params } = buildFilter({ ownerId, dateFrom, dateTo });
+export async function getCompanySales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
 
   const companyKey = "lower(NULLIF(btrim(p.company), ''))";
 
@@ -387,6 +395,39 @@ export async function getCompanySales({ ownerId, dateFrom, dateTo, page, limit }
       paidQty: row.paid_qty,
       bonusQty: row.bonus_qty,
       orders: row.orders,
+      sales: toMoney(row.sales),
+    })),
+    total,
+  };
+}
+
+// Booker-wise Sales: each booker in the workspace - the owner and every team
+// member - with their valid orders and sales. Only meaningful to the owner;
+// a team member's reports are already narrowed to their own orders.
+export async function getBookerSales({ ownerId, bookerId, dateFrom, dateTo, page, limit }) {
+  const { where, params } = buildFilter({ ownerId, bookerId, dateFrom, dateTo });
+
+  const { rows, total } = await runGrouped({
+    select: `b.id AS booker_id, b.name AS booker_name, b.username AS booker_username,
+             COUNT(*)::int AS orders,
+             COUNT(DISTINCT o.customer_id)::int AS customers,
+             COALESCE(SUM(o.total), 0) AS sales`,
+    from: 'orders o JOIN users b ON b.id = o.booker_id',
+    groupBy: 'b.id, b.name, b.username',
+    orderBy: 'COALESCE(SUM(o.total), 0) DESC, b.name ASC',
+    where,
+    params,
+    page,
+    limit,
+  });
+
+  return {
+    rows: rows.map((row) => ({
+      bookerId: row.booker_id,
+      bookerName: row.booker_name,
+      bookerUsername: row.booker_username,
+      orders: row.orders,
+      customers: row.customers,
       sales: toMoney(row.sales),
     })),
     total,

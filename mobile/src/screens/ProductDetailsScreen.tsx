@@ -7,6 +7,7 @@ import { DetailCard } from '@/components/DetailCard';
 import { ErrorState } from '@/components/ErrorState';
 import { Banner } from '@/components/form/Banner';
 import { Button } from '@/components/form/Button';
+import { useRole } from '@/lib/role';
 import { deactivateProduct, getProduct, updateProduct, type Product } from '@/lib/api/products';
 import { formatScheme, formatTier } from '@/lib/orderCalc';
 import { colors, formatDate, formatMoney, radius, spacing } from '@/lib/theme';
@@ -15,6 +16,7 @@ import { colors, formatDate, formatMoney, radius, spacing } from '@/lib/theme';
 // and the deactivate / reactivate toggle. Reloads whenever the screen
 // regains focus so edits show as soon as the Edit screen is dismissed.
 export function ProductDetailsScreen({ id }: { id: string }) {
+  const { isOwner } = useRole();
   const [product, setProduct] = useState<Product | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +168,7 @@ export function ProductDetailsScreen({ id }: { id: string }) {
         ]}
       />
 
+      {isOwner ? (
       <View style={styles.actions}>
         <Button
           title="Edit Product"
@@ -181,6 +184,7 @@ export function ProductDetailsScreen({ id }: { id: string }) {
           loading={isMutating}
         />
       </View>
+      ) : null}
     </ScrollView>
   );
 }

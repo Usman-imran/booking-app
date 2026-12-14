@@ -15,7 +15,8 @@ import { PressableScale } from '@/components/PressableScale';
 import { SyncStatusBar } from '@/components/SyncStatusBar';
 import { PaywallModal } from '@/components/subscription/PaywallModal';
 import { NetworkError } from '@/lib/api/client';
-import type { Customer } from '@/lib/api/customers';
+import { getCustomer, type Customer } from '@/lib/api/customers';
+import { cachedCustomerById } from '@/lib/offline/offlineCache';
 import {
   createOrder,
   getOrder,
@@ -107,7 +108,17 @@ type SelectedCustomer = Pick<Customer | OrderCustomer, 'id' | 'name' | 'code' | 
 // `reorderFrom` starts a NEW order from a previous one (PROJECT_SPEC.md §4
 // "Re-order"): same customer and quantities, today's prices, discounts and
 // schemes. The previous order itself is never touched.
-export function CreateOrderScreen({ draftId, reorderFrom }: { draftId?: string; reorderFrom?: string }) {
+// `customerId` starts a new order with that shop already picked - from the
+// shop's page or a stop on the booker's route.
+export function CreateOrderScreen({
+  draftId,
+  reorderFrom,
+  customerId,
+}: {
+  draftId?: string;
+  reorderFrom?: string;
+  customerId?: string;
+}) {
   const isEditing = Boolean(draftId);
   const reorderId = isEditing ? undefined : reorderFrom;
   // The order the form is filled from, if any: the draft being edited or
@@ -213,6 +224,26 @@ export function CreateOrderScreen({ draftId, reorderFrom }: { draftId?: string; 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadDraft();
   }, [loadDraft]);
+
+  // A shop chosen before the screen opened. The device's copy answers
+  // offline; online, the server's is fresher.
+  useEffect(() => {
+    if (sourceId || !customerId) return;
+    let cancelled = false;
+    const cached = cachedCustomerById(customerId);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (cached) setCustomer(cached);
+    if (isOnline()) {
+      getCustomer(customerId)
+        .then(({ customer: fresh }) => {
+          if (!cancelled && fresh.isActive) setCustomer(fresh);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [customerId, sourceId]);
 
   // The order just saved offline reached the server while this screen is
   // still open: swap the local placeholder for the real order, number and

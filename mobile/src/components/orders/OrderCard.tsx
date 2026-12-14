@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { PressableScale } from '@/components/PressableScale';
 import { StatusBadge } from '@/components/StatusBadge';
+import { useAuth } from '@/lib/auth/AuthContext';
 import { colors, formatDateTime, formatMoney, radius, spacing } from '@/lib/theme';
 
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -15,6 +16,9 @@ export type OrderCardData = {
   submittedAt: string | null;
   createdAt?: string | null;
   customer?: { name: string; code: string } | null;
+  // Who booked it. Named on the card when it was someone else - the owner
+  // looking at a team member's order.
+  booker?: { id: string; name: string } | null;
 };
 
 const STATUS_ICON: Record<string, { icon: IconName; fg: string; bg: string }> = {
@@ -37,6 +41,8 @@ export function OrderCard({
   onPress: () => void;
   onMore?: () => void;
 }) {
+  const { user } = useAuth();
+  const bookedBy = order.booker && order.booker.id !== user?.id ? order.booker.name : null;
   const look = STATUS_ICON[order.status] ?? STATUS_ICON.submitted;
   const isCancelled = order.status === 'cancelled';
   const number = order.orderNumber || (order.status === 'draft' ? 'Draft' : '-');
@@ -52,6 +58,7 @@ export function OrderCard({
         </Text>
         <Text style={styles.meta} numberOfLines={1}>
           {number} · {formatDateTime(order.submittedAt ?? order.createdAt ?? null)}
+          {bookedBy ? ` · ${bookedBy}` : ''}
         </Text>
       </View>
       <View style={styles.end}>

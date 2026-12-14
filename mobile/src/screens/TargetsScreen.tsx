@@ -10,6 +10,7 @@ import { FormScreen } from '@/components/form/FormScreen';
 import { OptionPicker } from '@/components/form/OptionPicker';
 import { listProductCompanies } from '@/lib/api/products';
 import { deleteTarget, getTargets, setTarget, type MonthTargets, type TargetProgress, type TargetStatus } from '@/lib/api/targets';
+import { useRole } from '@/lib/role';
 import { cardShadow, colors, formatMoney, radius, spacing } from '@/lib/theme';
 import { useRevalidateOnFocus } from '@/lib/usePaginatedList';
 
@@ -46,11 +47,13 @@ function TargetCard({
   onEdit,
   onRemove,
   disabled,
+  readOnly,
 }: {
   row: TargetProgress;
   onEdit: () => void;
   onRemove: () => void;
   disabled: boolean;
+  readOnly: boolean;
 }) {
   const look = STATUS_LOOK[row.status] ?? STATUS_LOOK['not-started'];
   const isOverall = row.scope === 'overall';
@@ -79,6 +82,7 @@ function TargetCard({
       />
       <Row label="Valid Orders" value={String(row.orders)} onPrimary={isOverall} />
 
+      {readOnly ? null : (
       <View style={styles.cardActions}>
         <Pressable onPress={onEdit} disabled={disabled} hitSlop={6} style={styles.cardAction}>
           <Ionicons name="create-outline" size={16} color={isOverall ? '#fff' : colors.primary} />
@@ -91,6 +95,7 @@ function TargetCard({
           </Pressable>
         ) : null}
       </View>
+      )}
     </View>
   );
 }
@@ -109,6 +114,8 @@ function Row({ label, value, onPrimary }: { label: string; value: string; onPrim
 // is computed by the backend from the same valid-sales definition Sales
 // Reports use. Mirrors the web's Targets page.
 export function TargetsScreen() {
+  // Targets are the team's, set by the owner; a team member reads them.
+  const { isOwner } = useRole();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -277,6 +284,7 @@ export function TargetsScreen() {
         </Banner>
       ) : null}
 
+      {isOwner ? (
       <View style={styles.formCard}>
         <Text style={styles.formTitle}>
           Set a target for {MONTHS[month - 1]} {year}
@@ -299,6 +307,9 @@ export function TargetsScreen() {
           manufacturer&apos;s products only; the overall target covers the whole month.
         </Text>
       </View>
+      ) : (
+        <Banner kind="info">These are the team&apos;s targets, set by the account owner. Achieved counts the whole team&apos;s orders.</Banner>
+      )}
 
       {status === 'loading' ? (
         <View style={styles.center}>
@@ -315,6 +326,7 @@ export function TargetsScreen() {
               onEdit={() => editRow(row)}
               onRemove={() => confirmRemove(row)}
               disabled={isBusy}
+              readOnly={!isOwner}
             />
           ))}
           <Text style={styles.note}>

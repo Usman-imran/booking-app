@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -18,19 +18,23 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorState } from '@/components/ErrorState';
 import { PressableScale } from '@/components/PressableScale';
+import { Chip } from '@/components/ui/Chip';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { SearchField } from '@/components/ui/SearchField';
 import { listCustomerAreas, listCustomers, type Customer } from '@/lib/api/customers';
 import { searchCachedCustomers, withOfflineFallback } from '@/lib/offline/offlineCache';
-import { colors, initialsOf, radius, spacing } from '@/lib/theme';
+import { colors, formatMoney, initialsOf, radius, spacing } from '@/lib/theme';
 import { usePaginatedList, useRevalidateOnFocus } from '@/lib/usePaginatedList';
 
-type StatusFilter = 'all' | 'active' | 'inactive';
+// 'due': shops whose balance is above zero, biggest first - the
+// collection list.
+type StatusFilter = 'all' | 'active' | 'inactive' | 'due';
 
-const STATUS_CHIPS: { key: StatusFilter; label: string }[] = [
+const STATUS_CHIPS: { key: StatusFilter; label: string; icon?: keyof typeof Ionicons.glyphMap }[] = [
   { key: 'all', label: 'All' },
   { key: 'active', label: 'Active' },
   { key: 'inactive', label: 'Inactive' },
+  { key: 'due', label: 'Has dues', icon: 'alert-circle-outline' },
 ];
 
 // A phone number as WhatsApp wants it: digits only, with the country code.
@@ -50,23 +54,15 @@ async function openUrl(url: string, fallback: string) {
   }
 }
 
-function Chip({ label, active, onPress, icon }: { label: string; active: boolean; onPress: () => void; icon?: keyof typeof Ionicons.glyphMap }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && { opacity: 0.7 }]}>
-      {icon ? <Ionicons name={icon} size={13} color={active ? '#fff' : colors.textMuted} /> : null}
-      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 // One customer as a contact card: the shop, who to ask for, where it is,
-// and one-tap Call / WhatsApp when there's a number.
+// what it owes, and one-tap Call / WhatsApp when there's a number.
 function CustomerCard({ customer }: { customer: Customer }) {
   const phone = customer.phone?.trim() || customer.alternatePhone?.trim() || null;
+  // The device's offline copy has no balance - say nothing rather than
+  // "Clear".
+  const balance = customer.balance;
+  const hasDue = (balance ?? 0) > 0;
+  const inCredit = (balance ?? 0) < 0;
 
   return (
     <PressableScale style={styles.card} onPress={() => router.push(`/customers/${customer.id}`)}>
@@ -84,6 +80,22 @@ function CustomerCard({ customer }: { customer: Customer }) {
             {customer.code}
             {customer.contactPerson ? ` · ${customer.contactPerson}` : ''}
           </Text>
+          {balance === undefined ? null : (
+            <View style={[styles.balance, hasDue ? styles.balanceDue : styles.balanceClear]}>
+              <Ionicons
+                name={hasDue ? 'alert-circle' : 'checkmark-circle'}
+                size={12}
+                color={hasDue ? colors.danger : colors.success}
+              />
+              <Text style={[styles.balanceText, hasDue ? styles.balanceTextDue : styles.balanceTextClear]}>
+                {hasDue
+                  ? `Rs ${formatMoney(balance)} due`
+                  : inCredit
+                    ? `Rs ${formatMoney(-balance)} advance`
+                    : 'Clear'}
+              </Text>
+            </View>
+          )}
         </View>
         {phone ? (
           <View style={styles.contactButtons}>
@@ -143,6 +155,12 @@ function CustomerCard({ customer }: { customer: Customer }) {
 // the device. Reloads on focus so an edit on a pushed screen shows at once.
 export function CustomersScreen() {
   const [status, setStatus] = useState<StatusFilter>('all');
+  // Arriving from the dashboard's "Shops owe" card: open on the dues list.
+  const { due } = useLocalSearchParams<{ due?: string }>();
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (due) setStatus('due');
+  }, [due]);
   const [area, setArea] = useState<string | null>(null);
   const [areas, setAreas] = useState<{ area: string; customers: number }[]>([]);
 
@@ -159,19 +177,27 @@ export function CustomersScreen() {
 
   const fetchPage = useCallback(
     async (page: number, search: string) => {
-      const isActive = status === 'all' ? undefined : status === 'active';
+      const isActive = status === 'active' ? true : status === 'inactive' ? false : undefined;
       const { data } = await withOfflineFallback(
         () =>
-          listCustomers({ page, limit: 25, search: search || undefined, isActive, cityArea: area ?? undefined }).then(
-            (result) => ({ items: result.customers, pagination: result.pagination })
-          ),
+          listCustomers({
+            page,
+            limit: 25,
+            search: search || undefined,
+            isActive,
+            cityArea: area ?? undefined,
+            due: status === 'due',
+          }).then((result) => ({ items: result.customers, pagination: result.pagination })),
         () => {
-          // The device only keeps active customers, and only one "page".
-          if (status === 'inactive' || page > 1) return null;
+          // The device only keeps active customers, and only one "page" -
+          // and no balances, so it can't answer "has dues".
+          if (status === 'inactive' || status === 'due' || page > 1) return null;
           const needle = area?.trim().toLowerCase();
-          const rows = (searchCachedCustomers({ search, limit: 500 }) ?? []).filter(
-            (customer) => !needle || customer.cityArea?.trim().toLowerCase() === needle
-          );
+          const rows = (searchCachedCustomers({ search, limit: 500 }) ?? [])
+            .filter((customer) => !needle || customer.cityArea?.trim().toLowerCase() === needle)
+            // The saved balance is as old as the copy; show none rather than
+            // a figure that may be out of date.
+            .map((customer) => ({ ...customer, balance: undefined }));
           return { items: rows, pagination: { page: 1, limit: rows.length, total: rows.length, totalPages: 1 } };
         }
       );
@@ -189,6 +215,7 @@ export function CustomersScreen() {
     }, [revalidate, loadAreas])
   );
 
+  const rows = list.items;
   const filtered = status !== 'all' || area !== null;
   const total = list.pagination?.total;
 
@@ -206,7 +233,13 @@ export function CustomersScreen() {
         />
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} style={styles.chipsRow}>
           {STATUS_CHIPS.map((chip) => (
-            <Chip key={chip.key} label={chip.label} active={status === chip.key} onPress={() => setStatus(chip.key)} />
+            <Chip
+              key={chip.key}
+              label={chip.label}
+              icon={chip.icon}
+              active={status === chip.key}
+              onPress={() => setStatus(chip.key)}
+            />
           ))}
           {areas.length > 0 ? <View style={styles.chipDivider} /> : null}
           {areas.map((item) => (
@@ -229,12 +262,16 @@ export function CustomersScreen() {
         <ErrorState message={`Could not load customers: ${list.error}`} onRetry={list.retry} />
       ) : (
         <FlatList
-          data={list.items}
+          data={rows}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => <CustomerCard customer={item} />}
           refreshControl={
-            <RefreshControl refreshing={list.isRefreshing} onRefresh={list.refresh} tintColor={colors.primary} />
+            <RefreshControl
+              refreshing={list.isRefreshing}
+              onRefresh={list.refresh}
+              tintColor={colors.primary}
+            />
           }
           onEndReached={list.loadMore}
           onEndReachedThreshold={0.4}
@@ -271,20 +308,6 @@ const styles = StyleSheet.create({
   search: { marginHorizontal: spacing.xl },
   chipsRow: { flexGrow: 0 },
   chips: { paddingHorizontal: spacing.xl, paddingVertical: spacing.md, gap: spacing.sm, alignItems: 'center' },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: spacing.md + 2,
-    paddingVertical: 7,
-    borderRadius: radius.full,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
-  chipTextActive: { color: '#fff' },
   chipDivider: { width: 1, height: 20, backgroundColor: colors.border, marginHorizontal: 2 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   // Room at the bottom so the last card clears the floating button.
@@ -311,6 +334,21 @@ const styles = StyleSheet.create({
   monogramInactive: { backgroundColor: colors.surfaceMuted },
   monogramText: { fontSize: 15, fontWeight: '800', color: colors.primaryDark },
   cardMain: { flex: 1, gap: 2 },
+  balance: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 3,
+    marginTop: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.sm,
+  },
+  balanceDue: { backgroundColor: colors.dangerSoft },
+  balanceClear: { backgroundColor: colors.successSoft },
+  balanceText: { fontSize: 10.5, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  balanceTextDue: { color: colors.danger },
+  balanceTextClear: { color: colors.success },
   shop: { fontSize: 15, fontWeight: '700', color: colors.text },
   meta: { fontSize: 12.5, color: colors.textMuted },
   contactButtons: { flexDirection: 'row', gap: spacing.sm },

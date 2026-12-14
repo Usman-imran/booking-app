@@ -51,7 +51,7 @@ function isRejection(err: unknown) {
   );
 }
 
-let activeUser: number | null = null;
+let activeUser: string | null = null;
 // Set by a 401: the token is no longer accepted, and every attempt would
 // fail the same way until the booker signs in again (which restarts this
 // service and clears it).
@@ -210,7 +210,7 @@ export function discardQueuedOrder(clientRef: string) {
 // --- Lifecycle ----------------------------------------------------------
 
 // Runs for as long as `userId` is signed in; returns the stop function.
-export function startSyncService(userId: number) {
+export function startSyncService(userId: string) {
   activeUser = userId;
   authBlocked = false;
 

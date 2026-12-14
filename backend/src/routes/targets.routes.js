@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import asyncHandler from '../utils/asyncHandler.js';
 import ApiError from '../utils/ApiError.js';
-import authenticate from '../middleware/authenticate.js';
+import authenticate, { requireOwner } from '../middleware/authenticate.js';
 import {
   createTarget,
   deleteTarget,
@@ -121,7 +121,7 @@ router.get(
     }
 
     const progress = await getMonthProgress({
-      ownerId: req.user.id,
+      ownerId: req.ownerId,
       year,
       month,
       includeCompanies: scope === 'all',
@@ -134,13 +134,14 @@ router.get(
 // Body: { year, month, company?, targetAmount }
 router.post(
   '/',
+  requireOwner,
   asyncHandler(async (req, res) => {
     const { data, errors } = parseTargetBody(req.body ?? {});
     if (errors.length > 0) {
       throw new ApiError(400, errors[0], errors);
     }
 
-    const existing = await findTargetByScope({ ownerId: req.user.id, ...data });
+    const existing = await findTargetByScope({ ownerId: req.ownerId, ...data });
     if (existing) {
       throw new ApiError(
         409,
@@ -152,7 +153,7 @@ router.post(
 
     let target;
     try {
-      target = await createTarget({ ownerId: req.user.id, ...data });
+      target = await createTarget({ ownerId: req.ownerId, ...data });
     } catch (err) {
       // Lost a race with a concurrent create against the unique index.
       if (err.code === '23505') {
@@ -174,13 +175,14 @@ router.post(
 // second time.
 router.put(
   '/',
+  requireOwner,
   asyncHandler(async (req, res) => {
     const { data, errors } = parseTargetBody(req.body ?? {});
     if (errors.length > 0) {
       throw new ApiError(400, errors[0], errors);
     }
 
-    const target = await upsertTarget({ ownerId: req.user.id, ...data });
+    const target = await upsertTarget({ ownerId: req.ownerId, ...data });
     res.json({ target: toPublicTarget(target) });
   })
 );
@@ -191,6 +193,7 @@ router.put(
 // an edit: delete it and set the one you meant.
 router.put(
   '/:id',
+  requireOwner,
   asyncHandler(async (req, res) => {
     if (!UUID_RE.test(req.params.id)) {
       throw new ApiError(400, 'Invalid target id.');
@@ -201,12 +204,12 @@ router.put(
       throw new ApiError(400, errors[0], errors);
     }
 
-    const existing = await findTargetById(req.user.id, req.params.id);
+    const existing = await findTargetById(req.ownerId, req.params.id);
     if (!existing) {
       throw new ApiError(404, 'Target not found.');
     }
 
-    const target = await updateTargetAmount(req.user.id, req.params.id, targetAmount);
+    const target = await updateTargetAmount(req.ownerId, req.params.id, targetAmount);
     res.json({ target: toPublicTarget(target) });
   })
 );
@@ -217,12 +220,13 @@ router.put(
 // the only way to undo a target created by mistake.
 router.delete(
   '/:id',
+  requireOwner,
   asyncHandler(async (req, res) => {
     if (!UUID_RE.test(req.params.id)) {
       throw new ApiError(400, 'Invalid target id.');
     }
 
-    const deleted = await deleteTarget(req.user.id, req.params.id);
+    const deleted = await deleteTarget(req.ownerId, req.params.id);
     if (!deleted) {
       throw new ApiError(404, 'Target not found.');
     }

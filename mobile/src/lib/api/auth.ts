@@ -1,10 +1,15 @@
 import apiClient from './client';
 
 export type PublicUser = {
-  id: number;
+  id: string;
   name: string;
   username: string;
   phone: string | null;
+  // 'owner' registered the business and manages it; a 'member' is a booker
+  // on the owner's team, working with the owner's customers and products.
+  role: 'owner' | 'member';
+  // For a member: the owner whose team they are on.
+  workspaceOwnerName: string | null;
   companyName: string | null;
   // The line printed under the company name on receipts; null = default.
   tagline: string | null;

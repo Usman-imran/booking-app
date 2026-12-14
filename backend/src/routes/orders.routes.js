@@ -16,13 +16,33 @@ import {
   updateDraftOrder,
 } from '../models/order.js';
 import { toPublicOrderItem } from '../models/orderItem.js';
+import { markVisitedByOrder } from '../models/visit.js';
+import { notifyOrderSubmitted } from '../utils/notify.js';
 
 const router = Router();
 
 // Every order endpoint requires a logged-in booker — the authenticated user
-// is also who the order is recorded against (PROJECT_SPEC.md §2), and the
-// only user who can ever see or change it.
+// is also who the order is recorded against (PROJECT_SPEC.md §2).
 router.use(authenticate);
+
+// Which orders the caller can see and act on: the owner, every order in
+// the workspace; a team member, only the orders they booked themselves.
+function orderScope(req) {
+  return { ownerId: req.ownerId, bookerId: req.isOwner ? null : req.user.id };
+}
+
+// What follows a submission, after it has committed: the shop's visit on
+// the booker's route for today is ticked off, and the owner hears about a
+// team member's order. Neither may fail the request - the order is saved.
+function afterSubmit(req, order) {
+  markVisitedByOrder({ ownerId: req.ownerId, bookerId: order.booker_id, customerId: order.customer_id, orderId: order.id })
+    .catch((err) => console.error('Could not update the visit for order', order.id, err.message));
+  if (!req.isOwner) {
+    notifyOrderSubmitted({ ownerId: req.ownerId, booker: req.user, orderId: order.id }).catch((err) =>
+      console.error('Could not send the order notification', err.message)
+    );
+  }
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -201,8 +221,8 @@ function toOrderDetailsResponse({ order, items }) {
 
 // Answers a repeated create with the order the first attempt made: 200
 // rather than 201, with the same body shape.
-async function replayOrder(res, ownerId, orderId) {
-  const details = await findOrderDetailsById(ownerId, orderId);
+async function replayOrder(res, scope, orderId) {
+  const details = await findOrderDetailsById(scope, orderId);
   res.status(200).json({ order: toOrderDetailsResponse(details), replayed: true });
 }
 
@@ -237,7 +257,7 @@ router.post(
     if (clientRef) {
       const existingId = await findOrderIdByClientRef(req.user.id, clientRef);
       if (existingId) {
-        return replayOrder(res, req.user.id, existingId);
+        return replayOrder(res, orderScope(req), existingId);
       }
     }
 
@@ -247,7 +267,7 @@ router.post(
     // upgrade screen. Two creates racing at order #20 can both pass - one
     // order over a soft commercial limit isn't worth a lock on every create.
     if (!isPro(req.user)) {
-      const { ordersToday } = await getDailyOrderUsage(req.user.id);
+      const { ordersToday } = await getDailyOrderUsage(req.ownerId);
       if (ordersToday >= FREE_DAILY_ORDER_LIMIT) {
         throw new ApiError(
           402,
@@ -262,7 +282,9 @@ router.post(
       order = await createOrderWithItems({
         customerId: data.customerId,
         // The order is always recorded against the authenticated booker —
-        // never a booker id supplied by the client (PROJECT_SPEC.md §33).
+        // never a booker id supplied by the client (PROJECT_SPEC.md §33) —
+        // inside the workspace they work in.
+        ownerId: req.ownerId,
         bookerId: req.user.id,
         status: data.status,
         remarks: data.remarks,
@@ -282,7 +304,7 @@ router.post(
       if (err.code === '23505' && err.constraint === 'orders_booker_client_ref_key') {
         const existingId = await findOrderIdByClientRef(req.user.id, clientRef);
         if (existingId) {
-          return replayOrder(res, req.user.id, existingId);
+          return replayOrder(res, orderScope(req), existingId);
         }
       }
       throw err;
@@ -290,7 +312,9 @@ router.post(
 
     // Re-read so a created order comes back in exactly the same shape as
     // GET /api/orders/:id, customer/booker details and all.
-    const details = await findOrderDetailsById(req.user.id, order.id);
+    if (order.status === 'submitted') afterSubmit(req, order);
+
+    const details = await findOrderDetailsById(orderScope(req), order.id);
     res.status(201).json({ order: toOrderDetailsResponse(details) });
   })
 );
@@ -299,8 +323,9 @@ router.post(
 // (PROJECT_SPEC.md §17). All filters combine.
 //
 // Query: page, limit, search (order number / customer name / customer code),
-// status, customerId, dateFrom, dateTo (inclusive, YYYY-MM-DD). There is no
-// booker filter: every order listed is the caller's own.
+// status, customerId, dateFrom, dateTo (inclusive, YYYY-MM-DD), and for the
+// owner bookerId - one team member's orders. A team member only ever sees
+// their own.
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -340,9 +365,17 @@ router.get(
       }
     }
 
+    const scope = orderScope(req);
+    if (req.isOwner && req.query.bookerId !== undefined) {
+      if (typeof req.query.bookerId !== 'string' || !UUID_RE.test(req.query.bookerId)) {
+        throw new ApiError(400, 'bookerId must be a valid id.');
+      }
+      scope.bookerId = req.query.bookerId;
+    }
+
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-    const { rows, total } = await listOrders(req.user.id, {
+    const { rows, total } = await listOrders(scope, {
       search: search || undefined,
       statuses,
       customerId,
@@ -383,14 +416,14 @@ router.put(
     }
 
     await updateDraftOrder({
-      ownerId: req.user.id,
+      scope: orderScope(req),
       orderId: req.params.id,
       customerId: data.customerId,
       remarks: data.remarks,
       items: data.items,
     });
 
-    const details = await findOrderDetailsById(req.user.id, req.params.id);
+    const details = await findOrderDetailsById(orderScope(req), req.params.id);
     res.json({ order: toOrderDetailsResponse(details) });
   })
 );
@@ -408,7 +441,8 @@ router.post(
     requireValidId(req.params.id);
 
     try {
-      await submitOrder(req.user.id, req.params.id);
+      const submitted = await submitOrder(orderScope(req), req.params.id);
+      afterSubmit(req, submitted);
     } catch (err) {
       if (err.code === ORDER_NUMBER_EXHAUSTED) {
         throw new ApiError(503, 'The daily order number limit has been reached. Please try again tomorrow.');
@@ -416,7 +450,7 @@ router.post(
       throw err;
     }
 
-    const details = await findOrderDetailsById(req.user.id, req.params.id);
+    const details = await findOrderDetailsById(orderScope(req), req.params.id);
     res.json({ order: toOrderDetailsResponse(details) });
   })
 );
@@ -433,7 +467,7 @@ router.delete(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const deleted = await deleteDraftOrder(req.user.id, req.params.id);
+    const deleted = await deleteDraftOrder(orderScope(req), req.params.id);
     res.json({ order: toPublicOrder(deleted) });
   })
 );
@@ -451,11 +485,12 @@ router.post(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    // Only the order's own booker can cancel it, and the cancellation is
-    // recorded against them — never a user named by the client.
-    await cancelOrder(req.user.id, req.params.id);
+    // The order's own booker or the owner can cancel it, and the
+    // cancellation is recorded against whoever did — never a user named by
+    // the client.
+    await cancelOrder(orderScope(req), req.params.id, req.user.id);
 
-    const details = await findOrderDetailsById(req.user.id, req.params.id);
+    const details = await findOrderDetailsById(orderScope(req), req.params.id);
     res.json({ order: toOrderDetailsResponse(details) });
   })
 );
@@ -467,7 +502,7 @@ router.get(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const details = await findOrderDetailsById(req.user.id, req.params.id);
+    const details = await findOrderDetailsById(orderScope(req), req.params.id);
     if (!details) {
       throw new ApiError(404, 'Order not found.');
     }

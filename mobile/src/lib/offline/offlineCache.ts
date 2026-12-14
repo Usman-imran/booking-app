@@ -17,13 +17,13 @@ const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 
 type Cached<T> = { fetchedAt: number; rows: T[] };
 
-let userId: number | null = null;
+let userId: string | null = null;
 // Held in memory once read: the pickers search on every keystroke.
 let products: Cached<Product> | null = null;
 let customers: Cached<Customer> | null = null;
 let refreshing: Promise<void> | null = null;
 
-export async function loadCache(nextUserId: number | null) {
+export async function loadCache(nextUserId: string | null) {
   userId = nextUserId;
   products = null;
   customers = null;
@@ -105,6 +105,11 @@ export function searchCachedCustomers({ search, limit }: { search?: string; limi
   return customers.rows.filter((c) => !needle || contains(c.name, needle) || contains(c.code, needle)).slice(0, limit);
 }
 
+// One customer from the device's copy - for starting an order offline.
+export function cachedCustomerById(id: string) {
+  return customers?.rows.find((c) => c.id === id) ?? null;
+}
+
 export function cachedCompanies() {
   const names = new Set((products?.rows ?? []).map((p) => p.company).filter(Boolean));
   return [...names].sort((a, b) => a.localeCompare(b));
@@ -114,7 +119,7 @@ export function cachedCompanies() {
 
 type OrdersPage = { orders: OrderSummary[]; pagination: Pagination };
 
-function ordersKey(forUser: number, status: ListOrdersParams['status']) {
+function ordersKey(forUser: string, status: ListOrdersParams['status']) {
   const filter = !status ? 'all' : Array.isArray(status) ? status.join(',') : status;
   return userKey(forUser, `orders.${filter}`);
 }

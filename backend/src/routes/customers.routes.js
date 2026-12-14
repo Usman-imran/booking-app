@@ -12,11 +12,13 @@ import {
   toPublicCustomer,
   updateCustomer,
 } from '../models/customer.js';
+import { getCustomerBalance, getCustomerStatement } from '../models/ledger.js';
 
 const router = Router();
 
 // Every customer endpoint requires a logged-in user, and every query below
-// is scoped to that user's own customers (req.user.id is the owner).
+// is scoped to the caller's workspace (req.ownerId): an owner and their
+// team share one customer list.
 router.use(authenticate);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,6 +91,19 @@ function validateCustomerPayload(body, { partial }) {
     }
   }
 
+  // Dues carried over from before the shop was added to the app. Negative
+  // is an advance. Two decimals, like every amount.
+  if (body.openingBalance !== undefined && body.openingBalance !== null && body.openingBalance !== '') {
+    const value = typeof body.openingBalance === 'number' ? body.openingBalance : Number(body.openingBalance);
+    if (!Number.isFinite(value) || Math.abs(value) > 999999999999.99) {
+      errors.push('openingBalance must be a number.');
+    } else {
+      data.openingBalance = Math.round(value * 100) / 100;
+    }
+  } else if (body.openingBalance === null || body.openingBalance === '') {
+    data.openingBalance = 0;
+  }
+
   if (partial && body.isActive !== undefined) {
     if (typeof body.isActive !== 'boolean') {
       errors.push('isActive must be a boolean.');
@@ -108,13 +123,13 @@ router.post(
       throw new ApiError(400, errors[0], errors);
     }
 
-    if (await findCustomerByCode(req.user.id, data.code)) {
+    if (await findCustomerByCode(req.ownerId, data.code)) {
       throw new ApiError(409, 'Customer code already exists.');
     }
 
     let customer;
     try {
-      customer = await createCustomer(req.user.id, data);
+      customer = await createCustomer(req.ownerId, data);
     } catch (err) {
       if (err.code === '23505') {
         throw new ApiError(409, 'Customer code already exists.');
@@ -144,10 +159,24 @@ router.get(
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const cityArea = typeof req.query.cityArea === 'string' ? req.query.cityArea.trim() : '';
 
-    const { rows, total } = await listCustomers(req.user.id, {
+    // ?due=true - only shops that owe something, biggest debt first.
+    const due = req.query.due === 'true';
+
+    // ?ids=a,b,c - specific customers, for the route planner.
+    let ids;
+    if (typeof req.query.ids === 'string' && req.query.ids) {
+      ids = req.query.ids.split(',').map((value) => value.trim());
+      if (ids.length > 100 || ids.some((value) => !UUID_RE.test(value))) {
+        throw new ApiError(400, 'ids must be a comma-separated list of up to 100 valid ids.');
+      }
+    }
+
+    const { rows, total } = await listCustomers(req.ownerId, {
       search: search || undefined,
       isActive,
       cityArea: cityArea || undefined,
+      due,
+      ids,
       page,
       limit,
     });
@@ -170,7 +199,7 @@ router.get(
 router.get(
   '/areas',
   asyncHandler(async (req, res) => {
-    res.json({ areas: await listCustomerAreas(req.user.id) });
+    res.json({ areas: await listCustomerAreas(req.ownerId) });
   })
 );
 
@@ -179,12 +208,40 @@ router.get(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const customer = await findCustomerById(req.user.id, req.params.id);
+    const customer = await findCustomerById(req.ownerId, req.params.id);
     if (!customer) {
       throw new ApiError(404, 'Customer not found.');
     }
 
-    res.json({ customer: toPublicCustomer(customer) });
+    // The account alongside the customer: opening balance, billed, paid,
+    // and the balance now (models/ledger.js).
+    const account = await getCustomerBalance(req.ownerId, req.params.id);
+    res.json({ customer: { ...toPublicCustomer(customer), balance: account.balance }, account });
+  })
+);
+
+// GET /api/customers/:id/statement?page=&limit= - the shop's ledger:
+// opening balance, submitted orders and payments with the running balance,
+// newest first. { account, entries, pagination }
+router.get(
+  '/:id/statement',
+  asyncHandler(async (req, res) => {
+    requireValidId(req.params.id);
+
+    const account = await getCustomerBalance(req.ownerId, req.params.id);
+    if (!account) {
+      throw new ApiError(404, 'Customer not found.');
+    }
+
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 500);
+    const { rows, total } = await getCustomerStatement(req.ownerId, req.params.id, { page, limit });
+
+    res.json({
+      account,
+      entries: rows,
+      pagination: { page, limit, total, totalPages: Math.max(Math.ceil(total / limit), 1) },
+    });
   })
 );
 
@@ -193,7 +250,7 @@ router.put(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const existing = await findCustomerById(req.user.id, req.params.id);
+    const existing = await findCustomerById(req.ownerId, req.params.id);
     if (!existing) {
       throw new ApiError(404, 'Customer not found.');
     }
@@ -208,7 +265,7 @@ router.put(
     }
 
     if (data.code && data.code !== existing.code) {
-      const codeOwner = await findCustomerByCode(req.user.id, data.code);
+      const codeOwner = await findCustomerByCode(req.ownerId, data.code);
       if (codeOwner && codeOwner.id !== existing.id) {
         throw new ApiError(409, 'Customer code already exists.');
       }
@@ -216,7 +273,7 @@ router.put(
 
     let updated;
     try {
-      updated = await updateCustomer(req.user.id, req.params.id, data);
+      updated = await updateCustomer(req.ownerId, req.params.id, data);
     } catch (err) {
       if (err.code === '23505') {
         throw new ApiError(409, 'Customer code already exists.');
@@ -233,7 +290,7 @@ router.delete(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const updated = await deactivateCustomer(req.user.id, req.params.id);
+    const updated = await deactivateCustomer(req.ownerId, req.params.id);
     if (!updated) {
       throw new ApiError(404, 'Customer not found.');
     }

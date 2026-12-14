@@ -1347,6 +1347,30 @@ If a new requirement is approved:
 
 Never silently change a business rule.
 
+## 42.1 Approved change — Field sales, balances and teams (December 2026)
+
+Approved by the product owner. Requested in §43's "unless explicitly requested later" sense, so payments and a simple owner/member split are now in scope. Accounting, invoices, deliveries, booker-specific targets and RBAC beyond two roles remain out of scope.
+
+**Teams (two roles only).** An account that signs up is an **owner**. With Pro, an owner can add up to 10 **order bookers** (members) who sign in with their own username and password and work inside the owner's workspace (`users.workspace_id`).
+- Members share the owner's customers, products, companies, branding and Pro plan.
+- Members may book orders, add and edit customers, record payments and plan their own route.
+- Products, targets, company branding, the logo and the team are owner-only (`403 OWNER_ONLY`).
+- A member sees only their own orders and sales reports. The owner sees everything, and can filter by booker and view a Booker-wise report.
+- Order numbers stay `ORD-YYYYMMDD-XXX`, unique and sequential per workspace (`orders.owner_id`).
+- Targets stay workspace-level (no booker-specific targets).
+- If Pro lapses, existing members keep working and the Free daily order limit applies to the workspace as a whole. Adding members needs Pro.
+- Deactivating the owner signs the whole team out.
+
+**Customer balances and payments.**
+- A customer has an `opening_balance` (old dues brought into the app; negative means advance).
+- **Balance = opening balance + valid sales (§34's definition, submitted orders only) − payments not voided.** It is computed on every read and never stored, so it can't drift. Cancelling an order removes it from the balance.
+- A payment records amount, method (cash/bank/cheque/online/other), reference, date, notes and who received it. Payments are never edited or deleted; a mistaken one is **voided** with a reason and stops counting. A member can void only payments they received.
+- The customer statement lists the opening balance, orders and payments with a running balance. Sharing it as a PDF is a Pro feature.
+
+**Visit planning (route).** Each booker has a daily list of shops to visit, in order. Visits are planned, visited or skipped (with a reason). Submitting an order for a shop on today's route marks that visit visited and links the order. The owner can plan a member's route.
+
+**Notifications.** An in-app feed, plus push notifications where the device allows. The owner is told when a member submits an order or records a payment; a member is told when the owner plans their route. A push that fails never affects the action that caused it.
+
 ---
 
 # 43. Non-Goals / Do Not Build
@@ -1361,7 +1385,7 @@ Unless explicitly requested later, do not build:
 - Deliveries
 - Invoices
 - Accounting
-- Payments
+- Payments (beyond recording collections against customer balances, §42.1)
 - Expenses
 - Returns
 - Batch tracking
@@ -1372,7 +1396,7 @@ Unless explicitly requested later, do not build:
 - Area/Territory management
 - Booker-specific targets
 - Area-specific targets
-- Complex permissions/RBAC
+- Complex permissions/RBAC (beyond the owner/member split, §42.1)
 - Separate admin panel
 - Separate management panel
 

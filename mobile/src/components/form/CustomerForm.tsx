@@ -28,7 +28,14 @@ export const EMPTY_CUSTOMER_FORM: CustomerInput = {
   address: '',
   cityArea: '',
   customerType: '',
+  openingBalance: '',
 };
+
+// '' or a number with up to two decimals, optionally negative (an advance).
+function isValidAmount(text: string) {
+  const value = text.replace(/,/g, '').trim();
+  return value === '' || /^-?\d+(\.\d{1,2})?$/.test(value);
+}
 
 type Props = {
   initialValues?: Partial<CustomerInput>;
@@ -59,6 +66,7 @@ export function CustomerForm({ initialValues, submitLabel, onSubmit, onCancel }:
     const problems: FieldErrors = {};
     if (!values.name.trim()) problems.name = true;
     if (!values.code.trim()) problems.code = true;
+    if (!isValidAmount(values.openingBalance)) problems.openingBalance = true;
     return problems;
   }
 
@@ -151,6 +159,16 @@ export function CustomerForm({ initialValues, submitLabel, onSubmit, onCancel }:
         multiline
         numberOfLines={3}
         style={styles.multiline}
+      />
+
+      <Field
+        label="Opening Balance (Rs)"
+        value={values.openingBalance}
+        onChangeText={set('openingBalance')}
+        error={errors.openingBalance}
+        keyboardType="numbers-and-punctuation"
+        placeholder="0"
+        hint="What the shop already owed when you added it. Put a minus sign for an advance it paid."
       />
 
       <Text style={styles.required}>* Required</Text>

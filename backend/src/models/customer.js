@@ -1,4 +1,5 @@
 import pool from '../config/db.js';
+import { BALANCE_SQL } from './ledger.js';
 
 // Every customer belongs to exactly one user (owner_id) and is invisible to
 // everyone else. Each function here takes the owner explicitly and folds it
@@ -6,7 +7,13 @@ import pool from '../config/db.js';
 // behaves exactly like one that doesn't exist. Nothing in this file can be
 // called without saying whose data it is.
 const SELECT_FIELDS =
-  'id, name, code, contact_person, phone, alternate_phone, address, city_area, customer_type, is_active, created_at, updated_at';
+  'id, name, code, contact_person, phone, alternate_phone, address, city_area, customer_type, opening_balance, is_active, created_at, updated_at';
+
+// The list also carries each customer's current balance (models/ledger.js).
+const LIST_FIELDS = `${SELECT_FIELDS
+  .split(', ')
+  .map((field) => `c.${field}`)
+  .join(', ')}, ${BALANCE_SQL} AS balance`;
 
 const UPDATABLE_COLUMNS = {
   name: 'name',
@@ -17,6 +24,7 @@ const UPDATABLE_COLUMNS = {
   address: 'address',
   cityArea: 'city_area',
   customerType: 'customer_type',
+  openingBalance: 'opening_balance',
   isActive: 'is_active',
 };
 
@@ -42,8 +50,8 @@ export async function findCustomerByCode(ownerId, code) {
 
 export async function createCustomer(ownerId, data) {
   const { rows } = await pool.query(
-    `INSERT INTO customers (owner_id, name, code, contact_person, phone, alternate_phone, address, city_area, customer_type)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `INSERT INTO customers (owner_id, name, code, contact_person, phone, alternate_phone, address, city_area, customer_type, opening_balance)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING ${SELECT_FIELDS}`,
     [
       ownerId,
@@ -55,6 +63,7 @@ export async function createCustomer(ownerId, data) {
       data.address ?? null,
       data.cityArea ?? null,
       data.customerType ?? null,
+      data.openingBalance ?? 0,
     ]
   );
   return rows[0];
@@ -94,35 +103,46 @@ export async function deactivateCustomer(ownerId, id) {
   return rows[0] || null;
 }
 
-export async function listCustomers(ownerId, { search, isActive, cityArea, page, limit }) {
+// `due`: only customers who owe something (balance above zero), biggest
+// debt first - the collection list.
+export async function listCustomers(ownerId, { search, isActive, cityArea, due, ids, page, limit }) {
   const params = [ownerId];
-  const conditions = ['owner_id = $1'];
+  const conditions = ['c.owner_id = $1'];
 
   if (search) {
     params.push(`%${search}%`);
-    conditions.push(`(name ILIKE $${params.length} OR code ILIKE $${params.length})`);
+    conditions.push(`(c.name ILIKE $${params.length} OR c.code ILIKE $${params.length})`);
   }
 
   if (typeof isActive === 'boolean') {
     params.push(isActive);
-    conditions.push(`is_active = ${params.length}`);
+    conditions.push(`c.is_active = $${params.length}`);
   }
 
   // Exact area, case- and space-insensitive: "Gulberg" matches " gulberg".
   if (cityArea) {
     params.push(cityArea);
-    conditions.push(`lower(btrim(city_area)) = lower(btrim(${params.length}))`);
+    conditions.push(`lower(btrim(c.city_area)) = lower(btrim($${params.length}))`);
+  }
+
+  if (ids && ids.length > 0) {
+    params.push(ids);
+    conditions.push(`c.id = ANY($${params.length}::uuid[])`);
+  }
+
+  if (due) {
+    conditions.push(`${BALANCE_SQL} > 0`);
   }
 
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
-  const countResult = await pool.query(`SELECT COUNT(*)::int AS total FROM customers ${whereClause}`, params);
+  const countResult = await pool.query(`SELECT COUNT(*)::int AS total FROM customers c ${whereClause}`, params);
   const total = countResult.rows[0].total;
 
   const dataParams = [...params, limit, (page - 1) * limit];
   const { rows } = await pool.query(
-    `SELECT ${SELECT_FIELDS} FROM customers ${whereClause}
-     ORDER BY name ASC
+    `SELECT ${LIST_FIELDS} FROM customers c ${whereClause}
+     ORDER BY ${due ? 'balance DESC, c.name ASC' : 'c.name ASC'}
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     dataParams
   );
@@ -155,6 +175,10 @@ export function toPublicCustomer(customer) {
     address: customer.address,
     cityArea: customer.city_area,
     customerType: customer.customer_type,
+    // What the shop already owed when it was added (negative: an advance).
+    openingBalance: Number(customer.opening_balance ?? 0),
+    // What it owes now - only on rows read with it (lists, details).
+    ...(customer.balance !== undefined && { balance: Number(customer.balance) }),
     isActive: customer.is_active,
     createdAt: customer.created_at,
     updatedAt: customer.updated_at,

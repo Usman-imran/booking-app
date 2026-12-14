@@ -9,6 +9,7 @@ import { PaywallModal } from '@/components/subscription/PaywallModal';
 import { getReport, type Report, type ReportRow, type ReportType } from '@/lib/api/reports';
 import { usePlan } from '@/lib/plan';
 import { exportReportCsv } from '@/lib/reportExport';
+import { useRole } from '@/lib/role';
 import { cardShadow, colors, formatMoney, radius, spacing } from '@/lib/theme';
 
 const PAGE_SIZE = 50;
@@ -28,6 +29,7 @@ const TABS: { id: ReportType; label: string; empty: string }[] = [
   { id: 'customer', label: 'Customer-wise', empty: 'No customer had sales in this period.' },
   { id: 'product', label: 'Product-wise', empty: 'No product sold in this period.' },
   { id: 'company', label: 'Company-wise', empty: 'No company had sales in this period.' },
+  { id: 'booker', label: 'Booker-wise', empty: 'No booker had sales in this period.' },
 ];
 
 function todayIso() {
@@ -48,7 +50,7 @@ function formatDay(iso: string) {
 }
 
 function rowKey(row: ReportRow, index: number) {
-  return row.customerId ?? row.productId ?? row.period ?? row.company ?? String(index);
+  return row.customerId ?? row.productId ?? row.bookerId ?? row.period ?? row.company ?? String(index);
 }
 
 function ReportRowCard({ type, row }: { type: ReportType; row: ReportRow }) {
@@ -65,6 +67,9 @@ function ReportRowCard({ type, row }: { type: ReportType; row: ReportRow }) {
   } else if (type === 'company') {
     title = row.company ?? 'No company recorded';
     subtitle = `${row.products ?? 0} product${row.products === 1 ? '' : 's'} · ${row.orders} order${row.orders === 1 ? '' : 's'}`;
+  } else if (type === 'booker') {
+    title = row.bookerName ?? '-';
+    subtitle = `@${row.bookerUsername ?? ''} · ${row.customers ?? 0} shop${row.customers === 1 ? '' : 's'}`;
   }
 
   return (
@@ -89,7 +94,12 @@ function ReportRowCard({ type, row }: { type: ReportType; row: ReportRow }) {
 // definition of a valid sale - submitted orders only, bonus quantities
 // worth nothing, discounts already applied - so this screen cannot drift
 // from the Dashboard or Targets. Mirrors the web's SalesReports page.
-export function SalesReportsScreen() {
+// `bookerId` (the owner, from My Team) narrows every report to one
+// booker's orders; the booker-wise tab is the owner's alone.
+export function SalesReportsScreen({ bookerId: initialBookerId }: { bookerId?: string } = {}) {
+  const { isOwner } = useRole();
+  const [bookerId, setBookerId] = useState(initialBookerId);
+  const tabs = TABS.filter((item) => item.id !== 'booker' || (isOwner && !bookerId));
   const [type, setType] = useState<ReportType>('daily');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -113,7 +123,7 @@ export function SalesReportsScreen() {
       if (mode === 'initial') setStatus('loading');
       else setIsRefreshing(true);
       try {
-        const data = await getReport({ type, dateFrom, dateTo, page: 1, limit: PAGE_SIZE });
+        const data = await getReport({ type, dateFrom, dateTo, page: 1, limit: PAGE_SIZE, bookerId });
         if (id !== requestId.current) return;
         setReport(data);
         setRows(data.rows);
@@ -126,7 +136,7 @@ export function SalesReportsScreen() {
         if (id === requestId.current) setIsRefreshing(false);
       }
     },
-    [type, dateFrom, dateTo]
+    [type, dateFrom, dateTo, bookerId]
   );
 
   useEffect(() => {
@@ -140,7 +150,7 @@ export function SalesReportsScreen() {
     const id = requestId.current;
     setIsLoadingMore(true);
     try {
-      const data = await getReport({ type, dateFrom, dateTo, page: report.pagination.page + 1, limit: PAGE_SIZE });
+      const data = await getReport({ type, dateFrom, dateTo, page: report.pagination.page + 1, limit: PAGE_SIZE, bookerId });
       if (id !== requestId.current) return;
       setReport(data);
       setRows((current) => [...current, ...data.rows]);
@@ -159,7 +169,7 @@ export function SalesReportsScreen() {
     setExporting(true);
     try {
       // The breakdown and date range on screen, every page of it.
-      await exportReportCsv({ type, dateFrom, dateTo });
+      await exportReportCsv({ type, dateFrom, dateTo, bookerId });
     } catch (err) {
       Alert.alert('Export failed', err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
@@ -186,8 +196,16 @@ export function SalesReportsScreen() {
 
   const header = (
     <View>
+      {bookerId ? (
+        <View style={styles.bookerBar}>
+          <Text style={styles.bookerText}>Showing one booker&apos;s sales</Text>
+          <Text style={styles.bookerClear} onPress={() => setBookerId(undefined)}>
+            Show everyone
+          </Text>
+        </View>
+      ) : null}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} style={styles.chipsScroll}>
-        {TABS.map((item) => {
+        {tabs.map((item) => {
           const active = item.id === type;
           return (
             <Pressable
@@ -298,6 +316,19 @@ function SummaryTile({ label, value, primary }: { label: string; value: string; 
 }
 
 const styles = StyleSheet.create({
+  bookerBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: colors.primarySoft,
+    marginHorizontal: spacing.xl,
+    marginTop: spacing.md,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  bookerText: { fontSize: 13, color: colors.primaryDark, fontWeight: '600' },
+  bookerClear: { fontSize: 13, color: colors.primary, fontWeight: '800' },
   flex: { flex: 1, backgroundColor: colors.background },
   listContent: { paddingBottom: spacing.xxl * 2 },
   center: { alignItems: 'center', paddingVertical: spacing.xxl },

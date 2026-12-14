@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import asyncHandler from '../utils/asyncHandler.js';
 import ApiError from '../utils/ApiError.js';
-import authenticate from '../middleware/authenticate.js';
+import authenticate, { requireOwner } from '../middleware/authenticate.js';
 import {
   createUser,
   findUserByUsername,
@@ -128,6 +128,9 @@ router.post(
     if (!user.is_active) {
       throw new ApiError(403, 'This account is inactive.');
     }
+    if (!user.workspace_active) {
+      throw new ApiError(403, "Your company's account is inactive. Contact the account owner.");
+    }
 
     // `sub` is what the middleware actually trusts — it re-reads the user
     // on every request, so the company name here is a convenience for
@@ -166,15 +169,18 @@ router.get(
 // it changes what the app calls itself in the sidebar and at the top of
 // every order receipt. Nothing about customers, products or orders moves.
 //
-// It applies to the signed-in account only — each account is its own
-// workspace, so nobody's rename can touch anyone else's branding.
+// It applies to the signed-in workspace only, so nobody's rename can touch
+// anyone else's branding; the owner's team sees the new name at once.
 //
 // Historical receipts are NOT rewritten: a receipt is generated from the
 // current name each time it is exported, so re-exporting an old order shows
 // the new name. The order's own commercial values are untouched (§16).
+//
+// Owner-only: a team member prints the owner's branding and can't change it.
 router.put(
   '/company',
   authenticate,
+  requireOwner,
   asyncHandler(async (req, res) => {
     const raw = req.body?.companyName;
 
@@ -210,6 +216,7 @@ const LOGO_MAX_LENGTH = 300000;
 router.put(
   '/logo',
   authenticate,
+  requireOwner,
   asyncHandler(async (req, res) => {
     const logo = req.body?.logo ?? null;
     if (logo !== null) {

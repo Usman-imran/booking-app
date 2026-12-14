@@ -18,6 +18,7 @@ const TITLES: Record<ReportType, string> = {
   customer: 'Customer-wise Sales',
   product: 'Product-wise Sales',
   company: 'Company-wise Sales',
+  booker: 'Booker-wise Sales',
   range: 'Date-range Sales',
 };
 
@@ -58,6 +59,13 @@ const COLUMNS: Record<ReportType, Column[]> = {
     { header: 'Valid Orders', value: (row) => row.orders },
     { header: 'Sales', value: (row) => row.sales },
   ],
+  booker: [
+    { header: 'Booker', value: (row) => row.bookerName },
+    { header: 'Username', value: (row) => row.bookerUsername },
+    { header: 'Customers', value: (row) => row.customers ?? 0 },
+    { header: 'Valid Orders', value: (row) => row.orders },
+    { header: 'Sales', value: (row) => row.sales },
+  ],
   range: [
     { header: 'Period', value: (row) => row.period },
     { header: 'Valid Orders', value: (row) => row.orders },
@@ -80,12 +88,22 @@ function line(values: (string | number | null | undefined)[]) {
   return values.map(field).join(',');
 }
 
-export async function exportReportCsv({ type, dateFrom, dateTo }: { type: ReportType; dateFrom: string; dateTo: string }) {
+export async function exportReportCsv({
+  type,
+  dateFrom,
+  dateTo,
+  bookerId,
+}: {
+  type: ReportType;
+  dateFrom: string;
+  dateTo: string;
+  bookerId?: string;
+}) {
   // Every page, not just what's scrolled into view.
   const rows: ReportRow[] = [];
   let summary = null;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const report = await getReport({ type, dateFrom, dateTo, page, limit: PAGE_SIZE });
+    const report = await getReport({ type, dateFrom, dateTo, page, limit: PAGE_SIZE, bookerId });
     summary = report.summary;
     rows.push(...report.rows);
     if (page >= report.pagination.totalPages) break;
