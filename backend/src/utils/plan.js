@@ -23,8 +23,9 @@ export function planOf(user) {
   return isPro(user) ? 'pro' : 'free';
 }
 
-// New orders this account created since midnight (APP_TIMEZONE), and when
-// that count next resets.
+// New orders the WORKSPACE created since midnight (APP_TIMEZONE), and when
+// that count next resets. The limit is the workspace's, not each booker's:
+// a Free owner's team shares one allowance.
 export async function getDailyOrderUsage(ownerId) {
   const { rows } = await pool.query(
     `WITH day AS (
@@ -33,7 +34,7 @@ export async function getDailyOrderUsage(ownerId) {
      SELECT COUNT(o.id)::int AS count,
             (SELECT starts_at + interval '1 day' FROM day) AS resets_at
        FROM orders o
-      WHERE o.booker_id = $1
+      WHERE o.owner_id = $1
         AND o.created_at >= (SELECT starts_at FROM day)`,
     [ownerId, APP_TIMEZONE]
   );
@@ -42,7 +43,7 @@ export async function getDailyOrderUsage(ownerId) {
 
 // The plan summary the app shows and gates on.
 export async function getPlanSummary(user) {
-  const { ordersToday, resetsAt } = await getDailyOrderUsage(user.id);
+  const { ordersToday, resetsAt } = await getDailyOrderUsage(user.workspace_id ?? user.id);
   const pro = isPro(user);
   return {
     plan: pro ? 'pro' : 'free',

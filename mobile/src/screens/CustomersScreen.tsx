@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,18 +24,17 @@ import { SearchField } from '@/components/ui/SearchField';
 import { listCustomerAreas, listCustomers, type Customer } from '@/lib/api/customers';
 import { searchCachedCustomers, withOfflineFallback } from '@/lib/offline/offlineCache';
 import { colors, formatMoney, initialsOf, radius, spacing } from '@/lib/theme';
-import { useOpenAmounts } from '@/lib/useOpenAmounts';
 import { usePaginatedList, useRevalidateOnFocus } from '@/lib/usePaginatedList';
 
-// 'open' is the only one the server can't answer: it is applied to the
-// loaded rows from the amounts worked out on the device.
-type StatusFilter = 'all' | 'active' | 'inactive' | 'open';
+// 'due': shops whose balance is above zero, biggest first - the
+// collection list.
+type StatusFilter = 'all' | 'active' | 'inactive' | 'due';
 
 const STATUS_CHIPS: { key: StatusFilter; label: string; icon?: keyof typeof Ionicons.glyphMap }[] = [
   { key: 'all', label: 'All' },
   { key: 'active', label: 'Active' },
   { key: 'inactive', label: 'Inactive' },
-  { key: 'open', label: 'Outstanding', icon: 'alert-circle-outline' },
+  { key: 'due', label: 'Has dues', icon: 'alert-circle-outline' },
 ];
 
 // A phone number as WhatsApp wants it: digits only, with the country code.
@@ -56,11 +55,14 @@ async function openUrl(url: string, fallback: string) {
 }
 
 // One customer as a contact card: the shop, who to ask for, where it is,
-// what is still open with them, and one-tap Call / WhatsApp when there's a
-// number.
-function CustomerCard({ customer, openAmount }: { customer: Customer; openAmount: number }) {
+// what it owes, and one-tap Call / WhatsApp when there's a number.
+function CustomerCard({ customer }: { customer: Customer }) {
   const phone = customer.phone?.trim() || customer.alternatePhone?.trim() || null;
-  const hasOpen = openAmount > 0;
+  // The device's offline copy has no balance - say nothing rather than
+  // "Clear".
+  const balance = customer.balance;
+  const hasDue = (balance ?? 0) > 0;
+  const inCredit = (balance ?? 0) < 0;
 
   return (
     <PressableScale style={styles.card} onPress={() => router.push(`/customers/${customer.id}`)}>
@@ -78,16 +80,22 @@ function CustomerCard({ customer, openAmount }: { customer: Customer; openAmount
             {customer.code}
             {customer.contactPerson ? ` · ${customer.contactPerson}` : ''}
           </Text>
-          <View style={[styles.balance, hasOpen ? styles.balanceDue : styles.balanceClear]}>
-            <Ionicons
-              name={hasOpen ? 'alert-circle' : 'checkmark-circle'}
-              size={12}
-              color={hasOpen ? colors.danger : colors.success}
-            />
-            <Text style={[styles.balanceText, hasOpen ? styles.balanceTextDue : styles.balanceTextClear]}>
-              {hasOpen ? `Rs ${formatMoney(openAmount)} open` : 'Clear'}
-            </Text>
-          </View>
+          {balance === undefined ? null : (
+            <View style={[styles.balance, hasDue ? styles.balanceDue : styles.balanceClear]}>
+              <Ionicons
+                name={hasDue ? 'alert-circle' : 'checkmark-circle'}
+                size={12}
+                color={hasDue ? colors.danger : colors.success}
+              />
+              <Text style={[styles.balanceText, hasDue ? styles.balanceTextDue : styles.balanceTextClear]}>
+                {hasDue
+                  ? `Rs ${formatMoney(balance)} due`
+                  : inCredit
+                    ? `Rs ${formatMoney(-balance)} advance`
+                    : 'Clear'}
+              </Text>
+            </View>
+          )}
         </View>
         {phone ? (
           <View style={styles.contactButtons}>
@@ -147,6 +155,12 @@ function CustomerCard({ customer, openAmount }: { customer: Customer; openAmount
 // the device. Reloads on focus so an edit on a pushed screen shows at once.
 export function CustomersScreen() {
   const [status, setStatus] = useState<StatusFilter>('all');
+  // Arriving from the dashboard's "Shops owe" card: open on the dues list.
+  const { due } = useLocalSearchParams<{ due?: string }>();
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (due) setStatus('due');
+  }, [due]);
   const [area, setArea] = useState<string | null>(null);
   const [areas, setAreas] = useState<{ area: string; customers: number }[]>([]);
 
@@ -163,21 +177,27 @@ export function CustomersScreen() {
 
   const fetchPage = useCallback(
     async (page: number, search: string) => {
-      // 'open' is not a server-side state, so it asks for everyone and
-      // narrows the rows below.
       const isActive = status === 'active' ? true : status === 'inactive' ? false : undefined;
       const { data } = await withOfflineFallback(
         () =>
-          listCustomers({ page, limit: 25, search: search || undefined, isActive, cityArea: area ?? undefined }).then(
-            (result) => ({ items: result.customers, pagination: result.pagination })
-          ),
+          listCustomers({
+            page,
+            limit: 25,
+            search: search || undefined,
+            isActive,
+            cityArea: area ?? undefined,
+            due: status === 'due',
+          }).then((result) => ({ items: result.customers, pagination: result.pagination })),
         () => {
-          // The device only keeps active customers, and only one "page".
-          if (status === 'inactive' || page > 1) return null;
+          // The device only keeps active customers, and only one "page" -
+          // and no balances, so it can't answer "has dues".
+          if (status === 'inactive' || status === 'due' || page > 1) return null;
           const needle = area?.trim().toLowerCase();
-          const rows = (searchCachedCustomers({ search, limit: 500 }) ?? []).filter(
-            (customer) => !needle || customer.cityArea?.trim().toLowerCase() === needle
-          );
+          const rows = (searchCachedCustomers({ search, limit: 500 }) ?? [])
+            .filter((customer) => !needle || customer.cityArea?.trim().toLowerCase() === needle)
+            // The saved balance is as old as the copy; show none rather than
+            // a figure that may be out of date.
+            .map((customer) => ({ ...customer, balance: undefined }));
           return { items: rows, pagination: { page: 1, limit: rows.length, total: rows.length, totalPages: 1 } };
         }
       );
@@ -187,26 +207,17 @@ export function CustomersScreen() {
   );
 
   const list = usePaginatedList(fetchPage);
-  const open = useOpenAmounts();
   const { revalidate } = list;
-  const { reload: reloadOpen } = open;
   useRevalidateOnFocus(
     useCallback(() => {
       revalidate();
       loadAreas();
-      reloadOpen();
-    }, [revalidate, loadAreas, reloadOpen])
+    }, [revalidate, loadAreas])
   );
 
-  // The Outstanding chip narrows what has been loaded: the amounts are
-  // worked out on the device, so the server can't filter on them.
-  const rows = useMemo(
-    () => (status === 'open' ? list.items.filter((c) => (open.byCustomer.get(c.id) ?? 0) > 0) : list.items),
-    [status, list.items, open.byCustomer]
-  );
-
+  const rows = list.items;
   const filtered = status !== 'all' || area !== null;
-  const total = status === 'open' ? rows.length : list.pagination?.total;
+  const total = list.pagination?.total;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -254,16 +265,11 @@ export function CustomersScreen() {
           data={rows}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
-          renderItem={({ item }) => (
-            <CustomerCard customer={item} openAmount={open.byCustomer.get(item.id) ?? 0} />
-          )}
+          renderItem={({ item }) => <CustomerCard customer={item} />}
           refreshControl={
             <RefreshControl
               refreshing={list.isRefreshing}
-              onRefresh={() => {
-                list.refresh();
-                reloadOpen();
-              }}
+              onRefresh={list.refresh}
               tintColor={colors.primary}
             />
           }

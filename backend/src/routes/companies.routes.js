@@ -23,7 +23,7 @@ router.use(authenticate);
 router.get(
   '/',
   asyncHandler(async (req, res) => {
-    const companies = await listCompaniesWithCounts(req.user.id);
+    const companies = await listCompaniesWithCounts(req.ownerId);
     res.json({
       companies,
       total: companies.length,

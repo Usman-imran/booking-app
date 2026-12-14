@@ -13,6 +13,8 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { OrderReceiptModal } from '@/components/orders/OrderReceiptModal';
 import { getDashboard, type DashboardData } from '@/lib/api/dashboard';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { useUnreadCount } from '@/lib/notifications';
+import { useRole } from '@/lib/role';
 import { useIsOnline } from '@/lib/offline/network';
 import { readDashboard, saveDashboard, withOfflineFallback } from '@/lib/offline/offlineCache';
 import { usePendingOrders, type PendingOrder } from '@/lib/offline/offlineQueue';
@@ -178,6 +180,74 @@ function QuickAction({
   );
 }
 
+// --- Bell -----------------------------------------------------------------------
+
+function Bell() {
+  const unread = useUnreadCount();
+  return (
+    <PressableScale
+      onPress={() => router.push('/notifications')}
+      hitSlop={8}
+      style={styles.bell}
+      accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}>
+      <Ionicons name={unread > 0 ? 'notifications' : 'notifications-outline'} size={20} color="#fff" />
+      {unread > 0 ? (
+        <View style={styles.bellBadge}>
+          <Text style={styles.bellBadgeText}>{unread > 99 ? '99+' : unread}</Text>
+        </View>
+      ) : null}
+    </PressableScale>
+  );
+}
+
+// --- Out in the field: today's route and the money ----------------------------
+
+function FieldCard({ data, isOwner }: { data: DashboardData; isOwner: boolean }) {
+  // A dashboard saved on the device before these figures existed has none.
+  if (!data.route || !data.receivables || !data.collections) return null;
+  const { route, receivables, collections } = data;
+  const done = route.visited + route.skipped;
+  return (
+    <View style={styles.fieldRow}>
+      <PressableScale style={[styles.card, styles.fieldCard]} onPress={() => router.push('/route')}>
+        <View style={[styles.fieldIcon, { backgroundColor: colors.accent.purple.bg }]}>
+          <Ionicons name="map-outline" size={16} color={colors.accent.purple.fg} />
+        </View>
+        <Text style={styles.eyebrow}>Today&apos;s route</Text>
+        {route.planned > 0 ? (
+          <>
+            <Text style={styles.fieldValue}>
+              {done}/{route.planned}
+            </Text>
+            <View style={styles.fieldTrack}>
+              <View style={[styles.fieldFill, { width: `${Math.round((done / route.planned) * 100)}%` }]} />
+            </View>
+            <Text style={styles.fieldCaption}>{route.planned - done} shops to go</Text>
+          </>
+        ) : (
+          <>
+            <Text style={styles.fieldValueMuted}>No plan</Text>
+            <Text style={[styles.fieldCaption, { color: colors.primary, fontWeight: '700' }]}>Plan your day</Text>
+          </>
+        )}
+      </PressableScale>
+      <PressableScale style={[styles.card, styles.fieldCard]} onPress={() => router.push('/(tabs)/customers?due=1')}>
+        <View style={[styles.fieldIcon, { backgroundColor: colors.dangerSoft }]}>
+          <Ionicons name="wallet-outline" size={16} color={colors.danger} />
+        </View>
+        <Text style={styles.eyebrow}>Shops owe</Text>
+        <Text style={styles.fieldValue} numberOfLines={1} adjustsFontSizeToFit>
+          Rs {formatCompactMoney(receivables.outstanding)}
+        </Text>
+        <Text style={styles.fieldCaption} numberOfLines={1}>
+          {receivables.customersDue} shop{receivables.customersDue === 1 ? '' : 's'} ·{' '}
+          {isOwner ? 'collected' : 'you collected'} Rs {formatCompactMoney(collections.today.amount)} today
+        </Text>
+      </PressableScale>
+    </View>
+  );
+}
+
 // --- Monthly target -----------------------------------------------------------
 
 function TargetCard({ data }: { data: DashboardData }) {
@@ -336,6 +406,7 @@ function Skeleton() {
 // labelled as such.
 export default function Home() {
   const { user } = useAuth();
+  const { isOwner } = useRole();
   const pending = usePendingOrders();
 
   const [data, setData] = useState<DashboardData | null>(null);
@@ -401,7 +472,10 @@ export default function Home() {
           <PressableScale onPress={() => router.push('/(tabs)/profile')} hitSlop={8} accessibilityLabel="Profile">
             <Avatar name={user?.name} size={44} />
           </PressableScale>
-          <SyncPill />
+          <View style={styles.heroRight}>
+            <SyncPill />
+            <Bell />
+          </View>
         </View>
         <Text style={styles.heroDate}>{todayLabel()}</Text>
         <Text style={styles.heroGreeting} numberOfLines={1}>
@@ -470,13 +544,14 @@ export default function Home() {
 
         <View style={styles.actions}>
           <QuickAction icon="add" label="New Order" tint={accent.blue} primary onPress={() => router.push('/orders/new')} />
-          <QuickAction icon="person-add-outline" label="Add Customer" tint={accent.green} onPress={() => router.push('/customers/new')} />
-          <QuickAction icon="cube-outline" label="Products" tint={accent.purple} onPress={() => router.push('/(tabs)/products')} />
+          <QuickAction icon="cash-outline" label="Collect Payment" tint={accent.green} onPress={() => router.push('/payments/new')} />
+          <QuickAction icon="map-outline" label="Route Plan" tint={accent.purple} onPress={() => router.push('/route')} />
           <QuickAction icon="bar-chart-outline" label="Reports" tint={accent.orange} onPress={() => router.push('/reports')} />
         </View>
 
         {status === 'ready' && data ? (
           <>
+            <FieldCard data={data} isOwner={isOwner} />
             <TargetCard data={data} />
             <SectionHeader title="Recent orders" actionLabel="See all" onAction={() => router.push('/(tabs)/orders')} />
             {feed.length === 0 ? (
@@ -525,6 +600,36 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: radius.xl + 8,
   },
   heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.lg },
+  heroRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  bell: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bellBadge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bellBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800' },
+  fieldRow: { flexDirection: 'row', gap: spacing.md },
+  fieldCard: { flex: 1, gap: 2 },
+  fieldIcon: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.sm },
+  fieldValue: { fontSize: 22, fontWeight: '800', color: colors.text, fontVariant: ['tabular-nums'], letterSpacing: -0.4 },
+  fieldValueMuted: { fontSize: 18, fontWeight: '700', color: colors.textMuted },
+  fieldCaption: { fontSize: 11.5, color: colors.textMuted, marginTop: 2 },
+  fieldTrack: { height: 6, borderRadius: 3, backgroundColor: colors.surfaceMuted, marginTop: 6, overflow: 'hidden' },
+  fieldFill: { height: 6, borderRadius: 3, backgroundColor: colors.success },
   heroDate: { fontSize: 12, fontWeight: '600', color: '#93C5FD', letterSpacing: 0.4, textTransform: 'uppercase' },
   heroGreeting: { fontSize: 24, fontWeight: '800', color: '#fff', marginTop: 4, letterSpacing: -0.3 },
   heroCompany: { fontSize: 13, color: '#CBD5E1', marginTop: 2 },

@@ -7,6 +7,7 @@ import { ActivityIndicator, Animated, Platform, StyleSheet, View, type ColorValu
 import { AdBanner } from '@/components/AdBanner';
 import { setAdFree } from '@/lib/admob';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { useNotificationRouting } from '@/lib/notifications';
 import { usePendingOrders } from '@/lib/offline/offlineQueue';
 import { isProUser } from '@/lib/plan';
 import { colors } from '@/lib/theme';
@@ -78,6 +79,10 @@ export default function TabsLayout() {
 
   // Orders still on the device, as a badge on the Orders tab.
   const queued = usePendingOrders().length;
+
+  // Push registration, the bell's unread count, and opening a tapped
+  // notification - for as long as someone is signed in.
+  useNotificationRouting(Boolean(user));
 
   if (isLoading) {
     return (

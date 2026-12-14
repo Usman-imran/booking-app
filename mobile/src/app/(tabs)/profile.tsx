@@ -12,7 +12,9 @@ import { useAuth } from '@/lib/auth/AuthContext';
 import { useIsOnline } from '@/lib/offline/network';
 import { readDashboard, saveDashboard, withOfflineFallback } from '@/lib/offline/offlineCache';
 import { usePendingOrders } from '@/lib/offline/offlineQueue';
+import { useUnreadCount } from '@/lib/notifications';
 import { FREE_DAILY_ORDER_LIMIT, PRO_PRICE_LABEL, PRO_PRICE_PERIOD, usePlan } from '@/lib/plan';
+import { useRole } from '@/lib/role';
 import { flushQueue, useIsSyncing } from '@/lib/syncService';
 import { cardShadow, colors, formatCompactMoney, formatDate, formatMoney, radius, spacing } from '@/lib/theme';
 import { useDailyUsage } from '@/lib/usageTracker';
@@ -129,6 +131,8 @@ function Stat({ label, value, unit }: { label: string; value: string; unit?: str
 
 export default function Profile() {
   const { user, logout } = useAuth();
+  const { isOwner } = useRole();
+  const unread = useUnreadCount();
   const pendingOrders = usePendingOrders();
   const { isPro, proUntil } = usePlan();
   const online = useIsOnline();
@@ -257,11 +261,12 @@ export default function Profile() {
                 {user.name}
               </Text>
               <Text style={styles.heroRole} numberOfLines={1}>
-                Order Booker · @{user.username}
+                {isOwner ? 'Owner' : 'Order Booker'} · @{user.username}
               </Text>
               {user.companyName ? (
                 <Text style={styles.heroCompany} numberOfLines={1}>
                   {user.companyName}
+                  {!isOwner && user.workspaceOwnerName ? ` · team of ${user.workspaceOwnerName}` : ''}
                 </Text>
               ) : null}
             </View>
@@ -308,6 +313,21 @@ export default function Profile() {
           <Row icon="calendar-outline" label="Member since" value={formatDate(user.createdAt)} last />
         </Group>
 
+        <Group title="Field Work">
+          <Row icon="map-outline" label="Route Plan" hint="Shops to visit today, in order" onPress={() => router.push('/route')} />
+          <Row icon="cash-outline" label="Collections" hint="Payments received from shops" onPress={() => router.push('/payments')} />
+          <Row
+            icon="notifications-outline"
+            label="Notifications"
+            value={unread > 0 ? `${unread} new` : null}
+            onPress={() => router.push('/notifications')}
+            last={!isOwner}
+          />
+          {isOwner ? (
+            <Row icon="people-outline" label="My Team" hint="Bookers who work for you" onPress={() => router.push('/team')} last />
+          ) : null}
+        </Group>
+
         <Group title="Business">
           <Row icon="bar-chart-outline" label="Sales Reports" onPress={() => router.push('/reports')} />
           <Row icon="flag-outline" label="Monthly Targets" onPress={() => router.push('/targets')} />
@@ -327,6 +347,7 @@ export default function Profile() {
           />
         </Group>
 
+        {isOwner ? (
         <Group title="Subscription Plan">
           <Row
             icon={isPro ? 'ribbon' : 'rocket-outline'}
@@ -342,24 +363,31 @@ export default function Profile() {
             last
           />
         </Group>
+        ) : null}
 
-        <Group title="App Preferences">
-          <Row
-            icon="settings-outline"
-            label="Company & Receipt Settings"
-            hint="Business name, tagline and the logo printed on invoices"
-            onPress={() => router.push('/settings')}
-          />
-          <Row
-            icon="cloud-upload-outline"
-            label="Import Products"
-            onPress={() => router.push('/products/import')}
-            last={!adPrivacyRequired}
-          />
-          {adPrivacyRequired ? (
-            <Row icon="shield-checkmark-outline" label="Ad privacy choices" onPress={showAdPrivacyOptions} last />
-          ) : null}
-        </Group>
+        {isOwner || adPrivacyRequired ? (
+          <Group title="App Preferences">
+            {isOwner ? (
+              <>
+                <Row
+                  icon="settings-outline"
+                  label="Company & Receipt Settings"
+                  hint="Business name, tagline and the logo printed on invoices"
+                  onPress={() => router.push('/settings')}
+                />
+                <Row
+                  icon="cloud-upload-outline"
+                  label="Import Products"
+                  onPress={() => router.push('/products/import')}
+                  last={!adPrivacyRequired}
+                />
+              </>
+            ) : null}
+            {adPrivacyRequired ? (
+              <Row icon="shield-checkmark-outline" label="Ad privacy choices" onPress={showAdPrivacyOptions} last />
+            ) : null}
+          </Group>
+        ) : null}
 
         <Group title="Help">
           <Row icon="information-circle-outline" label="About this app" onPress={showAbout} />

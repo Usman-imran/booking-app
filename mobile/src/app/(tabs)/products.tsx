@@ -13,6 +13,7 @@ import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { SearchField } from '@/components/ui/SearchField';
 import { listProductCompanies, listProducts, type Product } from '@/lib/api/products';
 import { cachedCompanies, searchCachedProducts, withOfflineFallback } from '@/lib/offline/offlineCache';
+import { useRole } from '@/lib/role';
 import { colors, radius, spacing } from '@/lib/theme';
 import { usePaginatedList, useRevalidateOnFocus } from '@/lib/usePaginatedList';
 
@@ -47,6 +48,8 @@ function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (mode: Vie
 // products below as rows or tiles. Offline it falls back to the copy saved
 // on the device, the same way Orders and Customers do.
 export default function Products() {
+  // Team members book from the owner's catalogue but don't change it.
+  const { isOwner } = useRole();
   const [view, setView] = useState<ViewMode>('list');
   const [company, setCompany] = useState<string | null>(null);
   const [companies, setCompanies] = useState<string[]>([]);
@@ -106,6 +109,7 @@ export default function Products() {
         title="Products"
         eyebrow={eyebrow}
         right={
+          isOwner ? (
           <View style={styles.headerActions}>
             <Pressable
               onPress={() => router.push('/products/import')}
@@ -121,6 +125,7 @@ export default function Products() {
               <Ionicons name="add" size={20} color="#fff" />
             </PressableScale>
           </View>
+          ) : undefined
         }
       />
 

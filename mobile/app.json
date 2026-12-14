@@ -16,7 +16,8 @@
       },
       "permissions": [
         "android.permission.INTERNET",
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS"
       ],
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO",
@@ -51,6 +52,13 @@
       "expo-secure-store",
       "@react-native-community/datetimepicker",
       "expo-sharing",
+      [
+        "expo-notifications",
+        {
+          "color": "#208AEF",
+          "defaultChannel": "default"
+        }
+      ],
       [
         "react-native-google-mobile-ads",
         {

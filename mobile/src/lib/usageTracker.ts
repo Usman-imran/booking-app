@@ -28,7 +28,7 @@ function todayKey() {
 }
 
 // In memory for the signed-in user, mirrored to storage.
-let state: { userId: number | null; date: string; count: number } = { userId: null, date: todayKey(), count: 0 };
+let state: { userId: string | null; date: string; count: number } = { userId: null, date: todayKey(), count: 0 };
 const listeners = new Set<() => void>();
 
 function emit(next: typeof state) {
@@ -48,14 +48,14 @@ function currentCount() {
   return state.date === todayKey() ? state.count : 0;
 }
 
-async function load(userId: number) {
+async function load(userId: string) {
   const stored = await readJson<Stored>(userKey(userId, KEY));
   const date = todayKey();
   const count = stored?.date === date && Number.isSafeInteger(stored.count) ? stored.count : 0;
   if (state.userId !== userId || state.date !== date || state.count < count) emit({ userId, date, count });
 }
 
-async function save(userId: number, count: number) {
+async function save(userId: string, count: number) {
   const date = todayKey();
   emit({ userId, date, count });
   await writeJson(userKey(userId, KEY), { date, count } satisfies Stored).catch(() => {});
@@ -70,7 +70,7 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
 }
 
 // Records one new order (online or queued offline).
-export function recordOrderCreated(userId: number) {
+export function recordOrderCreated(userId: string) {
   return serial(async () => {
     await load(userId);
     await save(userId, currentCount() + 1);
@@ -79,7 +79,7 @@ export function recordOrderCreated(userId: number) {
 
 // Takes the server's count when it is higher - orders from another device,
 // or local storage cleared.
-export function mergeServerCount(userId: number, ordersToday: number) {
+export function mergeServerCount(userId: string, ordersToday: number) {
   return serial(async () => {
     await load(userId);
     if (ordersToday > currentCount()) await save(userId, ordersToday);
@@ -88,7 +88,7 @@ export function mergeServerCount(userId: number, ordersToday: number) {
 
 // Asks the server for today's usage and merges it. Quiet on failure: offline,
 // the local count stands.
-export async function refreshUsageFromServer(userId: number) {
+export async function refreshUsageFromServer(userId: string) {
   try {
     const plan = await getPlan();
     await mergeServerCount(userId, plan.ordersToday);
@@ -105,14 +105,14 @@ export function isDailyLimitError(err: unknown) {
   return details?.code === 'DAILY_LIMIT_REACHED';
 }
 
-export function markLimitReached(userId: number) {
+export function markLimitReached(userId: string) {
   return mergeServerCount(userId, FREE_DAILY_ORDER_LIMIT);
 }
 
 // Today's usage for the signed-in user. `isPro` lifts the limit. Loads the
 // stored count on mount and asks the server once, so the numbers are right
 // by the time the booker saves.
-export function useDailyUsage(userId: number | null, isPro: boolean) {
+export function useDailyUsage(userId: string | null, isPro: boolean) {
   const snapshot = useSyncExternalStore(subscribe, () => state);
 
   useEffect(() => {

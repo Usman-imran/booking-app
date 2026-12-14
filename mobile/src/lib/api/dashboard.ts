@@ -23,6 +23,13 @@ export type DashboardData = {
     total: number;
     customer: { name: string; code: string };
   }[];
+  // What every shop owes together, and how many owe anything.
+  receivables: { outstanding: number; customersDue: number };
+  // Money collected (by this booker, for a team member).
+  collections: { today: { amount: number; payments: number }; month: { amount: number; payments: number } };
+  // Today's route at a glance.
+  route: { date: string; planned: number; visited: number; skipped: number };
+  role: 'owner' | 'member';
 };
 
 export function getDashboard(): Promise<DashboardData> {

@@ -6,7 +6,7 @@ import type { PaywallReason } from '@/lib/plan';
 import { stackHeader } from '@/lib/stackHeader';
 import { colors, spacing } from '@/lib/theme';
 
-const REASONS: PaywallReason[] = ['order_limit', 'logo', 'export', 'upgrade'];
+const REASONS: PaywallReason[] = ['order_limit', 'logo', 'export', 'statement', 'team', 'upgrade'];
 
 // The plan screen, reached from Profile: the Free-vs-Pro offer for a Free
 // account, or what their subscription covers for a Pro one.

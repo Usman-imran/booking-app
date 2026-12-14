@@ -3,6 +3,7 @@ import asyncHandler from '../utils/asyncHandler.js';
 import ApiError from '../utils/ApiError.js';
 import authenticate from '../middleware/authenticate.js';
 import {
+  getBookerSales,
   getCompanySales,
   getCustomerSales,
   getDailySales,
@@ -16,6 +17,7 @@ const router = Router();
 router.use(authenticate);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The reports PROJECT_SPEC.md §18 requires, plus company-wise — the
 // product report rolled up by manufacturer, which is how a distributor's
@@ -23,10 +25,11 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // different grouping — it's the totals for a chosen period — so it maps to
 // the summary that every report already returns, with no rows of its own.
 //
-// There is no booker-wise report: every account is its own isolated
-// workspace, so every order in a report already belongs to the one user
-// reading it and the grouping would always be a single row.
+// Booker-wise is the owner's view of their team. A team member's reports
+// cover only the orders they booked themselves, so for them it would always
+// be a single row and is refused.
 const REPORTS = {
+  booker: getBookerSales,
   daily: getDailySales,
   monthly: getMonthlySales,
   customer: getCustomerSales,
@@ -76,11 +79,25 @@ router.get(
       throw new ApiError(400, 'dateFrom must not be after dateTo.');
     }
 
+    if (type === 'booker' && !req.isOwner) {
+      throw new ApiError(403, 'Only the account owner can see the booker-wise report.', { code: 'OWNER_ONLY' });
+    }
+
+    // The owner may narrow any report to one booker; a member always sees
+    // only their own orders.
+    let bookerId = req.isOwner ? undefined : req.user.id;
+    if (req.isOwner && req.query.bookerId !== undefined) {
+      if (typeof req.query.bookerId !== 'string' || !UUID_RE.test(req.query.bookerId)) {
+        throw new ApiError(400, 'bookerId must be a valid id.');
+      }
+      bookerId = req.query.bookerId;
+    }
+
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
 
-    // Scoped to the caller's own orders before any other filter applies.
-    const filters = { ownerId: req.user.id, dateFrom, dateTo };
+    // Scoped to the caller's workspace before any other filter applies.
+    const filters = { ownerId: req.ownerId, bookerId, dateFrom, dateTo };
 
     // The summary covers the whole period regardless of paging, so the two
     // are fetched together rather than derived from the visible rows.

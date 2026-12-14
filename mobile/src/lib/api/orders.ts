@@ -15,6 +15,7 @@ export type OrderSummary = {
   id: string;
   orderNumber: string;
   customerId: string;
+  bookerId?: string;
   status: OrderStatus;
   remarks: string | null;
   subtotal: number;
@@ -25,6 +26,9 @@ export type OrderSummary = {
   createdAt: string;
   updatedAt: string;
   customer?: OrderCustomer;
+  // Who booked it - on list rows too, so the owner can tell their team's
+  // orders apart.
+  booker?: OrderBooker;
 };
 
 export type OrderItem = {
@@ -46,7 +50,7 @@ export type OrderItem = {
 };
 
 // The booker is only joined onto the detail payload, not list rows.
-export type OrderBooker = { id: number; name: string; username: string };
+export type OrderBooker = { id: string; name: string; username: string };
 
 export type OrderDetail = OrderSummary & { items: OrderItem[]; booker?: OrderBooker };
 
@@ -58,6 +62,8 @@ export type ListOrdersParams = {
   search?: string;
   // One status or several; the API accepts a comma-separated list.
   status?: OrderStatus | OrderStatus[];
+  // The owner only: one team member's orders.
+  bookerId?: string;
 };
 
 export function listOrders(params: ListOrdersParams = {}): Promise<{ orders: OrderSummary[]; pagination: Pagination }> {
@@ -65,6 +71,7 @@ export function listOrders(params: ListOrdersParams = {}): Promise<{ orders: Ord
   if (params.page) query.set('page', String(params.page));
   if (params.limit) query.set('limit', String(params.limit));
   if (params.search) query.set('search', params.search);
+  if (params.bookerId) query.set('bookerId', params.bookerId);
   if (params.status) {
     query.set('status', Array.isArray(params.status) ? params.status.join(',') : params.status);
   }

@@ -60,6 +60,7 @@ export function EditCustomerScreen({ id }: { id: string }) {
         address: customer.address ?? '',
         cityArea: customer.cityArea ?? '',
         customerType: customer.customerType ?? '',
+        openingBalance: customer.openingBalance ? String(customer.openingBalance) : '',
       }}
       submitLabel="Save Changes"
       onSubmit={handleSubmit}

@@ -6,14 +6,19 @@ import { findCustomerById } from './customer.js';
 import { findProductsByIds, toPublicProduct } from './product.js';
 import { createOrderItems, findOrderItemsByOrderId } from './orderItem.js';
 
-// An order belongs to the user who booked it (booker_id) and is invisible to
-// everyone else. Every function here takes that owner explicitly and folds
-// it into the WHERE clause, so an order id belonging to another account
-// behaves exactly like one that doesn't exist. The customer and products an
-// order references are looked up within the same owner's data, so an order
-// can never be built from — or point at — someone else's records.
+// An order belongs to a workspace (owner_id) and was booked by one of its
+// users (booker_id) - the owner or a team member. Every read and write here
+// takes a SCOPE and folds it into the WHERE clause:
+//
+//   { ownerId }            the whole workspace - what the owner sees
+//   { ownerId, bookerId }  one booker's orders - what a team member sees
+//
+// so an order outside the scope behaves exactly like one that doesn't
+// exist. The customer and products an order references are looked up
+// within the same workspace, so an order can never be built from - or
+// point at - someone else's records.
 const SELECT_FIELDS =
-  'id, order_number, customer_id, booker_id, status, remarks, subtotal, discount_total, total, submitted_at, cancelled_at, cancelled_by, created_at, updated_at';
+  'id, order_number, customer_id, owner_id, booker_id, status, remarks, subtotal, discount_total, total, submitted_at, cancelled_at, cancelled_by, created_at, updated_at';
 
 // The same column list qualified for the joined list/details queries below,
 // derived from SELECT_FIELDS so the two can never drift apart.
@@ -31,6 +36,19 @@ const ORDER_JOINS = `
   -- Only set on a cancelled order, so this join must not drop rows.
   LEFT JOIN users cb ON cb.id = o.cancelled_by`;
 
+// The scope's conditions, appended to `params`. `alias` qualifies the
+// columns for the joined queries.
+function scopeConditions(scope, params, alias = '') {
+  const prefix = alias ? `${alias}.` : '';
+  params.push(scope.ownerId);
+  const conditions = [`${prefix}owner_id = $${params.length}`];
+  if (scope.bookerId) {
+    params.push(scope.bookerId);
+    conditions.push(`${prefix}booker_id = $${params.length}`);
+  }
+  return conditions;
+}
+
 const ORDER_JOINED_FIELDS = `${ORDER_FIELDS_QUALIFIED},
     c.name AS customer_name, c.code AS customer_code, c.phone AS customer_phone,
     c.address AS customer_address, c.city_area AS customer_city_area,
@@ -41,18 +59,18 @@ const ORDER_JOINED_FIELDS = `${ORDER_FIELDS_QUALIFIED},
 // have an order number — see submitOrder(). Orders created through the API
 // go through createOrderWithItems() below; this remains the minimal
 // schema-level helper.
-export async function createOrder({ customerId, bookerId, remarks }) {
-  // The customer must be the booker's own; a foreign id is a 400, the
+export async function createOrder({ customerId, ownerId, bookerId, remarks }) {
+  // The customer must be the workspace's own; a foreign id is a 400, the
   // same as a missing one.
-  if (!(await findCustomerById(bookerId, customerId))) {
+  if (!(await findCustomerById(ownerId, customerId))) {
     throw new ApiError(400, 'Customer not found.');
   }
 
   const { rows } = await pool.query(
-    `INSERT INTO orders (customer_id, booker_id, remarks)
-     VALUES ($1, $2, $3)
+    `INSERT INTO orders (customer_id, owner_id, booker_id, remarks)
+     VALUES ($1, $2, $3, $4)
      RETURNING ${SELECT_FIELDS}`,
-    [customerId, bookerId, remarks ?? null]
+    [customerId, ownerId, bookerId, remarks ?? null]
   );
   return rows[0];
 }
@@ -124,26 +142,27 @@ async function buildOrderContents(client, { ownerId, customerId, items }) {
 // orders_booker_client_ref_key constraint - rolling back everything above,
 // the reserved order number included - and the route replays the existing
 // order instead.
-export async function createOrderWithItems({ customerId, bookerId, status, remarks, items, clientRef }) {
+export async function createOrderWithItems({ customerId, ownerId, bookerId, status, remarks, items, clientRef }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const { lines, totals } = await buildOrderContents(client, { ownerId: bookerId, customerId, items });
+    const { lines, totals } = await buildOrderContents(client, { ownerId, customerId, items });
 
     // Reserved as late as possible: this takes a lock on the day's counter
     // row that is held until COMMIT, and every other caller submitting
     // today waits behind it (see utils/orderNumber.js). Drafts skip it
-    // entirely and never contend.
-    const orderNumber = status === 'submitted' ? await reserveNextOrderNumber(client, bookerId) : null;
+    // entirely and never contend. The sequence is the workspace's: the
+    // owner and every team member draw from one daily ORD-YYYYMMDD-XXX run.
+    const orderNumber = status === 'submitted' ? await reserveNextOrderNumber(client, ownerId) : null;
 
     const { rows: orderRows } = await client.query(
-      `INSERT INTO orders (order_number, customer_id, booker_id, status, remarks, subtotal, discount_total, total, submitted_at, client_ref)
+      `INSERT INTO orders (order_number, customer_id, booker_id, status, remarks, subtotal, discount_total, total, submitted_at, client_ref, owner_id)
        -- $4 is explicitly cast because it is used both as a varchar column
        -- value and in a text comparison, which PostgreSQL will not infer a
        -- single type for. submitted_at uses the database clock, so it can
        -- never disagree with the order number reserved above.
-       VALUES ($1, $2, $3, $4::text, $5, $6, $7, $8, CASE WHEN $4::text = 'submitted' THEN now() ELSE NULL END, $9)
+       VALUES ($1, $2, $3, $4::text, $5, $6, $7, $8, CASE WHEN $4::text = 'submitted' THEN now() ELSE NULL END, $9, $10)
        RETURNING ${SELECT_FIELDS}`,
       [
         orderNumber,
@@ -155,6 +174,7 @@ export async function createOrderWithItems({ customerId, bookerId, status, remar
         totals.discountTotal,
         totals.total,
         clientRef ?? null,
+        ownerId,
       ]
     );
     const order = orderRows[0];
@@ -172,39 +192,49 @@ export async function createOrderWithItems({ customerId, bookerId, status, remar
 }
 
 // The id of the booker's order created under this idempotency key, or null.
-export async function findOrderIdByClientRef(ownerId, clientRef) {
+// Keys are generated per device, so they are unique per booker.
+export async function findOrderIdByClientRef(bookerId, clientRef) {
   const { rows } = await pool.query('SELECT id FROM orders WHERE booker_id = $1 AND client_ref = $2', [
-    ownerId,
+    bookerId,
     clientRef,
   ]);
   return rows[0]?.id ?? null;
 }
 
-export async function findOrderById(ownerId, id) {
-  const { rows } = await pool.query(`SELECT ${SELECT_FIELDS} FROM orders WHERE booker_id = $1 AND id = $2`, [
-    ownerId,
-    id,
-  ]);
+export async function findOrderById(scope, id) {
+  const params = [];
+  const conditions = scopeConditions(scope, params);
+  params.push(id);
+  const { rows } = await pool.query(
+    `SELECT ${SELECT_FIELDS} FROM orders WHERE ${conditions.join(' AND ')} AND id = $${params.length}`,
+    params
+  );
   return rows[0] || null;
 }
 
 // How many orders are sitting in a given status. The Dashboard needs the
 // draft/pending count (PROJECT_SPEC.md §3) and only the number, so this
 // avoids fetching a page of rows just to read a total off it.
-export async function countOrdersByStatus(ownerId, statuses) {
+export async function countOrdersByStatus(scope, statuses) {
+  const params = [];
+  const conditions = scopeConditions(scope, params);
+  params.push(statuses);
   const { rows } = await pool.query(
-    `SELECT COUNT(*)::int AS total FROM orders WHERE booker_id = $1 AND status = ANY($2::text[])`,
-    [ownerId, statuses]
+    `SELECT COUNT(*)::int AS total FROM orders WHERE ${conditions.join(' AND ')} AND status = ANY($${params.length}::text[])`,
+    params
   );
   return rows[0].total;
 }
 
 // Full order details: the order with its customer/booker information and
 // every line item (PROJECT_SPEC.md §17).
-export async function findOrderDetailsById(ownerId, id) {
+export async function findOrderDetailsById(scope, id) {
+  const params = [];
+  const conditions = scopeConditions(scope, params, 'o');
+  params.push(id);
   const { rows } = await pool.query(
-    `SELECT ${ORDER_JOINED_FIELDS} ${ORDER_JOINS} WHERE o.booker_id = $1 AND o.id = $2`,
-    [ownerId, id]
+    `SELECT ${ORDER_JOINED_FIELDS} ${ORDER_JOINS} WHERE ${conditions.join(' AND ')} AND o.id = $${params.length}`,
+    params
   );
   const order = rows[0];
   if (!order) {
@@ -230,9 +260,9 @@ export async function findOrderDetailsById(ownerId, id) {
 // Sales Reports use (models/report.js) for anything already submitted.
 const ORDER_DATE = 'COALESCE(o.submitted_at, o.created_at)';
 
-export async function listOrders(ownerId, { search, statuses, customerId, dateFrom, dateTo, page, limit }) {
-  const params = [ownerId];
-  const conditions = ['o.booker_id = $1'];
+export async function listOrders(scope, { search, statuses, customerId, dateFrom, dateTo, page, limit }) {
+  const params = [];
+  const conditions = scopeConditions(scope, params, 'o');
 
   if (search) {
     params.push(`%${search}%`);
@@ -283,6 +313,18 @@ export async function listOrders(ownerId, { search, statuses, customerId, dateFr
   return { rows, total };
 }
 
+// Reads one order in scope and holds its row lock until the transaction
+// ends, so two writers on the same order queue up instead of racing.
+function lockOrder(client, scope, orderId, fields) {
+  const params = [];
+  const conditions = scopeConditions(scope, params);
+  params.push(orderId);
+  return client.query(
+    `SELECT ${fields} FROM orders WHERE ${conditions.join(' AND ')} AND id = $${params.length} FOR UPDATE`,
+    params
+  );
+}
+
 // Replaces a draft's entire contents — customer, remarks and every line —
 // in one transaction (PROJECT_SPEC.md §13: edit draft / continue order).
 //
@@ -299,15 +341,12 @@ export async function listOrders(ownerId, { search, statuses, customerId, dateFr
 // ones. Nothing is locked until the draft is submitted.
 //
 // The booker who created the order is never reassigned by an edit.
-export async function updateDraftOrder({ ownerId, orderId, customerId, remarks, items }) {
+export async function updateDraftOrder({ scope, orderId, customerId, remarks, items }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const { rows: existingRows } = await client.query(
-      'SELECT id, status FROM orders WHERE booker_id = $1 AND id = $2 FOR UPDATE',
-      [ownerId, orderId]
-    );
+    const { rows: existingRows } = await lockOrder(client, scope, orderId, 'id, status');
     const existing = existingRows[0];
 
     if (!existing) {
@@ -317,7 +356,7 @@ export async function updateDraftOrder({ ownerId, orderId, customerId, remarks, 
       throw new ApiError(409, `Only draft orders can be edited (this order is ${existing.status}).`);
     }
 
-    const { lines, totals } = await buildOrderContents(client, { ownerId, customerId, items });
+    const { lines, totals } = await buildOrderContents(client, { ownerId: scope.ownerId, customerId, items });
 
     // Replace rather than reconcile: the request carries the draft's full
     // contents, so working out per-line inserts/updates/deletes would add
@@ -350,15 +389,12 @@ export async function updateDraftOrder({ ownerId, orderId, customerId, remarks, 
 //
 // A deleted draft never had an order number, so nothing is orphaned and no
 // number is lost.
-export async function deleteDraftOrder(ownerId, orderId) {
+export async function deleteDraftOrder(scope, orderId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const { rows: existingRows } = await client.query(
-      `SELECT ${SELECT_FIELDS} FROM orders WHERE booker_id = $1 AND id = $2 FOR UPDATE`,
-      [ownerId, orderId]
-    );
+    const { rows: existingRows } = await lockOrder(client, scope, orderId, SELECT_FIELDS);
     const existing = existingRows[0];
 
     if (!existing) {
@@ -390,15 +426,12 @@ export async function deleteDraftOrder(ownerId, orderId) {
 // The draft's stored line snapshots are what get locked in; submitting
 // doesn't re-price them. Re-pricing happens when a draft is edited (see
 // updateDraftOrder), which is what "Continue Draft" does.
-export async function submitOrder(ownerId, orderId) {
+export async function submitOrder(scope, orderId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const { rows: existingRows } = await client.query(
-      'SELECT id, status FROM orders WHERE booker_id = $1 AND id = $2 FOR UPDATE',
-      [ownerId, orderId]
-    );
+    const { rows: existingRows } = await lockOrder(client, scope, orderId, 'id, status');
     const existing = existingRows[0];
 
     if (!existing) {
@@ -419,7 +452,7 @@ export async function submitOrder(ownerId, orderId) {
       throw new ApiError(400, 'Add at least one product before submitting this draft.');
     }
 
-    const orderNumber = await reserveNextOrderNumber(client, ownerId);
+    const orderNumber = await reserveNextOrderNumber(client, scope.ownerId);
 
     const { rows } = await client.query(
       `UPDATE orders
@@ -452,17 +485,14 @@ export async function submitOrder(ownerId, orderId) {
 // `cancelled_at` and `cancelled_by` are stamped together with the status;
 // the database's check constraint would reject the row if any of the three
 // were missing (PROJECT_SPEC.md §33).
-// Only the order's own booker can cancel it — the same user who is the
-// order's owner, so `cancelled_by` is always that user.
-export async function cancelOrder(ownerId, orderId) {
+// The order's own booker can cancel it, and so can the workspace owner;
+// `cancelled_by` records which of them did (`actorId`).
+export async function cancelOrder(scope, orderId, actorId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const { rows: existingRows } = await client.query(
-      'SELECT id, status FROM orders WHERE booker_id = $1 AND id = $2 FOR UPDATE',
-      [ownerId, orderId]
-    );
+    const { rows: existingRows } = await lockOrder(client, scope, orderId, 'id, status');
     const existing = existingRows[0];
 
     if (!existing) {
@@ -480,7 +510,7 @@ export async function cancelOrder(ownerId, orderId) {
        SET status = 'cancelled', cancelled_at = now(), cancelled_by = $1
        WHERE id = $2
        RETURNING ${SELECT_FIELDS}`,
-      [ownerId, orderId]
+      [actorId, orderId]
     );
 
     await client.query('COMMIT');
@@ -501,6 +531,7 @@ export function toPublicOrder(order) {
   return {
     id: order.id,
     orderNumber: order.order_number,
+    ownerId: order.owner_id,
     customerId: order.customer_id,
     bookerId: order.booker_id,
     status: order.status,

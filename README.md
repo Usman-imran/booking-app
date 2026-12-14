@@ -894,6 +894,59 @@ target with a progress bar, then Recent Orders with status badges linking to eac
 month the card says so and links to `/targets` rather than showing a broken percentage. Loading, error-with-Retry and
 empty states throughout; nothing on the page does sales arithmetic.
 
+**Field sales, balances and teams: complete on branch `feature/field-sales-and-teams`.** An approved extension (`PROJECT_SPEC.md` §42.1). See [Field Sales & Teams](#field-sales--teams).
+
+## Field Sales & Teams
+
+Four migrations (`1790500000000`–`1790800000000`) add teams, customer balances and payments, daily visit routes, and notifications. Run `npm run migrate:up` against each database **before** deploying this backend: the order and report queries depend on `orders.owner_id`.
+
+### Teams — `/api/team` (owner only)
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/team` | Members with this month's orders and sales, the limit (10) and whether more can be added |
+| POST | `/api/team` | Add a member `{name, username, password, phone?}` — needs Pro (`402 PRO_REQUIRED`) |
+| PUT | `/api/team/:id` | Change `name`, `phone`, `password` or `isActive` |
+
+Every request resolves `req.ownerId` (the workspace) and `req.isOwner` in `authenticate`. Owner-only routes use `requireOwner`. `GET /api/auth/me` returns `role` (`owner`/`member`) and `workspaceOwnerName`. `GET /api/orders` and `/api/reports/*` accept `bookerId` (the owner only); `GET /api/reports/booker` is the Booker-wise report.
+
+### Balances & payments — `/api/payments`
+
+- `GET /api/customers/:id` returns `{customer, account}`, where account is opening balance, billed, paid and balance.
+- `GET /api/customers?due=true` returns shops that owe money, largest first. `GET /api/customers/:id/statement` returns the ledger with a running balance.
+- `POST /api/payments` takes `{customerId, amount, method, reference?, paidOn?, notes?, clientRef?}`. It is idempotent on `clientRef`.
+- `GET /api/payments?dateFrom&dateTo&customerId&receivedBy&includeVoided` lists payments. `GET /api/payments/:id` returns one, and `POST /api/payments/:id/void {reason}` voids it.
+- Balances are computed, not stored: opening balance + valid sales − payments not voided (`backend/src/models/ledger.js`).
+
+### Visits — `/api/visits`
+
+- `GET /api/visits?date&bookerId` returns one booker's day. `GET /api/visits/team?date` returns every booker's progress (owner only).
+- `POST /api/visits {date, customerIds, bookerId?}` adds shops to a day. `POST /api/visits/copy {fromDate, toDate}` copies a day's plan. `PUT /api/visits/order {date, ids}` reorders the day.
+- `PUT /api/visits/:id {status, note}` marks a visit visited, skipped or planned, and `DELETE /api/visits/:id` removes one.
+- Submitting an order marks that shop's visit for today (`APP_TIMEZONE`) as visited.
+
+### Notifications — `/api/notifications`
+
+- `GET /api/notifications` returns the feed and the unread count. `GET /api/notifications/unread-count` returns the count alone, and `POST /api/notifications/read {ids | all: true}` marks items read.
+- `POST /api/notifications/devices {token, platform}` registers an Expo push token, and `POST /api/notifications/devices/remove {token}` (called on logout) removes it.
+- Push is sent through Expo's push service (`backend/src/utils/notify.js`). Tokens the service reports as unregistered are deleted. A failed push never fails the request.
+
+**Push setup.** Remote push doesn't work in Expo Go on Android, so it needs a development or store build. Android also needs FCM credentials uploaded to the EAS project (Firebase service-account key; see Expo's "FCM credentials" guide), and iOS needs push enabled when `eas build` asks. Without these the in-app feed and bell still work.
+
+### Mobile
+
+New screens:
+- Route Plan (`/route`)
+- Collect Payment (`/payments/new`) and Collections (`/payments`)
+- Customer Statement (`/customers/:id/statement`)
+- My Team (`/team`)
+- Notifications (`/notifications`)
+
+Other changes:
+- Home shows a notification bell, today's route progress and what shops owe.
+- Customer Details shows the balance and actions for Book order, Collect, Add to route and Statement.
+- For members, the app hides product, target and branding editing.
+
 ## API Structure
 
 - All routes are mounted under `/api` via `backend/src/routes/index.js`. Add new domain routers there in later stages (reports, targets, ...).
@@ -936,6 +989,7 @@ navigation now leads to a real screen.
 Each app has its own `.env.example`:
 
 - `backend/.env.example` — server port, CORS origin, PostgreSQL connection settings, and `JWT_SECRET`/`JWT_EXPIRES_IN` for authentication.
+  Optional: `APP_TIMEZONE` (default `Asia/Karachi`), `EXPO_ACCESS_TOKEN` (only if push security is enabled on the Expo account), and `PUSH_DISABLED=true` (keeps notifications in the in-app feed but sends no push — use in tests).
 - `mobile/.env.example` — `EXPO_PUBLIC_API_BASE_URL`, the backend address the app should call (optional in development).
 
 Copy each to `.env` in the same folder and adjust as needed. Never commit `.env` files.

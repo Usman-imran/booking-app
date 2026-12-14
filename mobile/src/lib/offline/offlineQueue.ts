@@ -30,7 +30,7 @@ export type PendingOrder = {
 
 const QUEUE_KEY = 'offline_queue';
 
-let ownerId: number | null = null;
+let ownerId: string | null = null;
 let queue: PendingOrder[] = [];
 // Resolves once the signed-in user's stored queue is in memory. Every
 // mutation waits on it: an order enqueued during app start must be added
@@ -47,7 +47,7 @@ function emit() {
 // Switches the queue to the user now signed in, or empties it on sign-out.
 // The stored queue itself is kept either way - it belongs to that account
 // and syncs the next time they sign in.
-export function loadQueue(userId: number | null) {
+export function loadQueue(userId: string | null) {
   ownerId = userId;
   queue = [];
   emit();

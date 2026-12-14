@@ -32,10 +32,20 @@ const HEADLINES: Record<PaywallReason, { icon: keyof typeof Ionicons.glyphMap; t
     title: 'Export your sales reports',
     body: 'Pro exports any report to a spreadsheet file that opens in Excel or Google Sheets.',
   },
+  statement: {
+    icon: 'document-attach-outline',
+    title: 'Send customer statements',
+    body: 'Pro turns any shop’s account - orders, payments and balance - into a PDF statement you can share on WhatsApp.',
+  },
+  team: {
+    icon: 'people-outline',
+    title: 'Bring your team',
+    body: 'Pro lets your order bookers sign in with their own accounts, book into your business, and report back to you.',
+  },
   upgrade: {
     icon: 'rocket-outline',
     title: 'Upgrade to Pro',
-    body: 'Unlimited orders, your own branding on receipts, spreadsheet exports, and no ads.',
+    body: 'Unlimited orders, a team of bookers, your branding on receipts, statements and exports, and no ads.',
   },
 };
 

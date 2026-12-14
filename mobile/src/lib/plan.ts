@@ -10,6 +10,8 @@ import { useAuth } from './auth/AuthContext';
 export const FREE_DAILY_ORDER_LIMIT = 20;
 export const PRO_PRICE_LABEL = 'Rs. 1,000';
 export const PRO_PRICE_PERIOD = '/ month';
+// Active team members a Pro account can have (backend team.routes.js).
+export const TEAM_LIMIT = 10;
 
 // What each plan gets, in the order the comparison table lists it.
 export const PLAN_FEATURES: { label: string; free: string | boolean; pro: string | boolean }[] = [
@@ -17,11 +19,13 @@ export const PLAN_FEATURES: { label: string; free: string | boolean; pro: string
   { label: 'Order receipts (JPG & PDF)', free: true, pro: true },
   { label: 'Your logo on receipts', free: false, pro: true },
   { label: 'Excel / CSV report export', free: false, pro: true },
+  { label: 'Customer statements (PDF)', free: false, pro: true },
+  { label: 'Team of bookers', free: false, pro: `Up to ${TEAM_LIMIT}` },
   { label: 'Ad-free', free: false, pro: true },
 ];
 
 // Which locked feature sent the booker to the paywall - picks its headline.
-export type PaywallReason = 'order_limit' | 'logo' | 'export' | 'upgrade';
+export type PaywallReason = 'order_limit' | 'logo' | 'export' | 'statement' | 'team' | 'upgrade';
 
 // Pro while the paid-up date is in the future. The date is re-checked here
 // (not just `plan`) so a user cached on the device from an offline start

@@ -52,6 +52,12 @@ export default function RootLayout() {
           <Stack.Screen name="targets" options={{ headerShown: true }} />
           <Stack.Screen name="settings" options={{ headerShown: true }} />
           <Stack.Screen name="subscription" options={{ headerShown: true }} />
+          <Stack.Screen name="route" options={{ headerShown: true }} />
+          <Stack.Screen name="team" options={{ headerShown: true }} />
+          <Stack.Screen name="notifications" options={{ headerShown: true }} />
+          <Stack.Screen name="payments/index" options={{ headerShown: true }} />
+          <Stack.Screen name="payments/new" options={{ headerShown: true }} />
+          <Stack.Screen name="customers/[id]/statement" options={{ headerShown: true }} />
         </Stack>
       </AuthProvider>
     </SafeAreaProvider>

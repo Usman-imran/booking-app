@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import asyncHandler from '../utils/asyncHandler.js';
 import ApiError from '../utils/ApiError.js';
-import authenticate from '../middleware/authenticate.js';
+import authenticate, { requireOwner } from '../middleware/authenticate.js';
 import {
   bulkUpsertProducts,
   createProduct,
@@ -278,19 +278,20 @@ function validateProductPayload(body, { partial }) {
 
 router.post(
   '/',
+  requireOwner,
   asyncHandler(async (req, res) => {
     const { data, errors } = validateProductPayload(req.body ?? {}, { partial: false });
     if (errors.length > 0) {
       throw new ApiError(400, errors[0], errors);
     }
 
-    if (await findProductByCode(req.user.id, data.code)) {
+    if (await findProductByCode(req.ownerId, data.code)) {
       throw new ApiError(409, 'Product code already exists.');
     }
 
     let product;
     try {
-      product = await createProduct(req.user.id, data);
+      product = await createProduct(req.ownerId, data);
     } catch (err) {
       if (err.code === '23505') {
         throw new ApiError(409, 'Product code already exists.');
@@ -353,7 +354,7 @@ router.get(
     // rather than being clipped by the normal page size.
     const effectiveLimit = ids ? ids.length : limit;
 
-    const { rows, total } = await listProducts(req.user.id, {
+    const { rows, total } = await listProducts(req.ownerId, {
       search: search || undefined,
       isActive,
       ids,
@@ -394,7 +395,7 @@ router.get(
 // validates clean cannot then behave differently on upload.
 async function inspectUpload(req, res) {
   // Existing products are matched within the uploader's own catalogue only.
-  const ownerId = req.user.id;
+  const ownerId = req.ownerId;
 
   await receiveUpload(req, res);
 
@@ -523,6 +524,7 @@ function describe(summary) {
 // the database beyond reading the products the file refers to.
 router.post(
   '/validate-bulk',
+  requireOwner,
   asyncHandler(async (req, res) => {
     const inspection = await inspectUpload(req, res);
     const summary = summarise(inspection);
@@ -564,6 +566,7 @@ router.post(
 // exists precisely so this refusal is never a surprise.
 router.post(
   '/bulk-upload',
+  requireOwner,
   asyncHandler(async (req, res) => {
     const inspection = await inspectUpload(req, res);
     const summary = summarise(inspection);
@@ -583,7 +586,7 @@ router.post(
 
     let result;
     try {
-      result = await bulkUpsertProducts(req.user.id, {
+      result = await bulkUpsertProducts(req.ownerId, {
         inserts: inspection.inserts.map((row) => ({ ...row.payload })),
         updates: inspection.updates.map((row) => ({ productId: row.productId, patch: row.patch })),
       });
@@ -623,7 +626,7 @@ router.post(
 router.get(
   '/companies',
   asyncHandler(async (req, res) => {
-    const companies = await listProductCompanies(req.user.id);
+    const companies = await listProductCompanies(req.ownerId);
     res.json({ companies });
   })
 );
@@ -633,7 +636,7 @@ router.get(
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const product = await findProductById(req.user.id, req.params.id);
+    const product = await findProductById(req.ownerId, req.params.id);
     if (!product) {
       throw new ApiError(404, 'Product not found.');
     }
@@ -644,10 +647,11 @@ router.get(
 
 router.put(
   '/:id',
+  requireOwner,
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const existing = await findProductById(req.user.id, req.params.id);
+    const existing = await findProductById(req.ownerId, req.params.id);
     if (!existing) {
       throw new ApiError(404, 'Product not found.');
     }
@@ -662,7 +666,7 @@ router.put(
     }
 
     if (data.code && data.code !== existing.code) {
-      const codeOwner = await findProductByCode(req.user.id, data.code);
+      const codeOwner = await findProductByCode(req.ownerId, data.code);
       if (codeOwner && codeOwner.id !== existing.id) {
         throw new ApiError(409, 'Product code already exists.');
       }
@@ -670,7 +674,7 @@ router.put(
 
     let updated;
     try {
-      updated = await updateProduct(req.user.id, req.params.id, data);
+      updated = await updateProduct(req.ownerId, req.params.id, data);
     } catch (err) {
       if (err.code === '23505') {
         throw new ApiError(409, 'Product code already exists.');
@@ -684,10 +688,11 @@ router.put(
 
 router.delete(
   '/:id',
+  requireOwner,
   asyncHandler(async (req, res) => {
     requireValidId(req.params.id);
 
-    const updated = await deactivateProduct(req.user.id, req.params.id);
+    const updated = await deactivateProduct(req.ownerId, req.params.id);
     if (!updated) {
       throw new ApiError(404, 'Product not found.');
     }
