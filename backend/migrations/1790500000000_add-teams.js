@@ -61,6 +61,25 @@ export const up = (pgm) => {
   });
   pgm.sql('UPDATE orders SET owner_id = booker_id WHERE owner_id IS NULL');
   pgm.alterColumn('orders', 'owner_id', { notNull: true });
+
+  // An insert that leaves owner_id out gets the booker's workspace. The
+  // backend before this change doesn't know the column, and it keeps
+  // serving between this migration and the deploy of the new code; without
+  // this every order it books would fail the NOT NULL.
+  pgm.sql(`
+    CREATE FUNCTION orders_default_owner() RETURNS trigger AS $$
+    BEGIN
+      IF NEW.owner_id IS NULL THEN
+        SELECT COALESCE(workspace_id, id) INTO NEW.owner_id FROM users WHERE id = NEW.booker_id;
+      END IF;
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    CREATE TRIGGER orders_default_owner
+      BEFORE INSERT ON orders
+      FOR EACH ROW EXECUTE FUNCTION orders_default_owner();
+  `);
   pgm.createIndex('orders', ['owner_id', 'status']);
 
   pgm.dropConstraint('orders', 'orders_booker_order_number_key');
@@ -75,6 +94,7 @@ export const up = (pgm) => {
  * @returns {Promise<void> | void}
  */
 export const down = (pgm) => {
+  pgm.sql('DROP TRIGGER IF EXISTS orders_default_owner ON orders; DROP FUNCTION IF EXISTS orders_default_owner();');
   pgm.dropConstraint('orders', 'orders_owner_order_number_key');
   pgm.addConstraint('orders', 'orders_booker_order_number_key', { unique: ['booker_id', 'order_number'] });
   pgm.dropIndex('orders', ['owner_id', 'status']);
